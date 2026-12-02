@@ -1,5 +1,13 @@
 # Notes de version
 
+## v1.5.0
+
+### Launcher
+- Pendant que tu joues sur le serveur, le launcher envoie tes morts et tes progrès au site admin (onglet Stats). Rien n'est envoyé en solo ou sur un autre serveur.
+
+### Site admin
+- Nouvel onglet **Stats** : temps de jeu de chaque joueur (compté toutes les minutes, même sans le launcher), sessions, dernière fois en ligne, morts et cause la plus fréquente, progrès, record de joueurs en ligne, et les dernières morts et progrès. Sans mod et sans l'agent. Bouton « Remettre à zéro ».
+
 ## v1.4.1
 
 ### Launcher
