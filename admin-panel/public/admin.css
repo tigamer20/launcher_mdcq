@@ -1080,3 +1080,19 @@ input[type='file']:disabled + span {
   flex-wrap: wrap;
   gap: 6px;
 }
+
+/* ---------- Stats ---------- */
+.stats-online {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(61, 220, 132, 0.15);
+  color: #3ddc84;
+  font-size: 11px;
+  font-weight: 600;
+}
+.stats-when {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  font-weight: 400;
+}

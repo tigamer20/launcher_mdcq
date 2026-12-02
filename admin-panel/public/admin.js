@@ -250,6 +250,7 @@ document.querySelectorAll('.nav').forEach((button) => {
     document.querySelectorAll('.nav').forEach((b) => b.classList.toggle('active', b === button));
     document.querySelectorAll('.tab').forEach((tab) => (tab.hidden = tab.id !== `tab-${button.dataset.tab}`));
     if (button.dataset.tab === 'players') loadPlayers();
+    if (button.dataset.tab === 'stats') loadStats();
     if (button.dataset.tab === 'accounts') loadAccounts();
     if (button.dataset.tab === 'gallery') loadGallery();
     if (button.dataset.tab === 'modpack') {
@@ -879,6 +880,72 @@ async function loadPlayers() {
 }
 
 $('btn-players-refresh').onclick = loadPlayers;
+
+// ---------- Stats (play time, deaths, advancements) ----------
+function duration(minutes) {
+  const m = Math.round(minutes || 0);
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  return h < 24 ? `${h} h ${String(m % 60).padStart(2, '0')}` : `${Math.floor(h / 24)} j ${h % 24} h`;
+}
+
+function renderStats(data) {
+  $('stats-off').hidden = data.enabled;
+  const players = data.players;
+  $('stats-time').textContent = duration(players.reduce((sum, p) => sum + p.minutes, 0));
+  $('stats-players').textContent = players.length;
+  $('stats-deaths').textContent = players.reduce((sum, p) => sum + p.deaths, 0);
+  $('stats-peak').replaceChildren(
+    ...(data.peak?.count ? [String(data.peak.count), el('small', { className: 'muted stats-when', textContent: when(data.peak.at) })] : ['-']),
+  );
+  $('stats-empty').hidden = players.length > 0;
+  $('stats-since').textContent = `Stats depuis le ${when(data.since)}.${data.server?.partial ? ' En ce moment, le serveur ne montre pas tous les joueurs en ligne : le temps de jeu est approximatif.' : ''}`;
+  $('stats-list').replaceChildren(
+    ...players.map((p, i) => {
+      const cell = playerCell(p.name, p.uuid || p.name);
+      if (p.online) cell.firstChild.append(el('span', { className: 'stats-online', textContent: 'en ligne' }));
+      return el('tr', {}, [
+        el('td', { textContent: String(i + 1) }),
+        cell,
+        el('td', { textContent: duration(p.minutes) }),
+        el('td', { textContent: String(p.sessions) }),
+        el('td', { textContent: when(p.lastOnline) }),
+        el('td', { textContent: String(p.deaths) }),
+        el('td', { textContent: p.topCause ? `${p.topCause.text} (${p.topCause.count})` : '-' }),
+        el('td', { textContent: String(p.advancements) }),
+      ]);
+    }),
+  );
+  $('stats-recent-empty').hidden = data.recent.length > 0;
+  $('stats-recent').replaceChildren(
+    ...data.recent.map((r) =>
+      el('tr', {}, [
+        playerCell(r.name, r.uuid || r.name),
+        el('td', { textContent: r.kind === 'death' ? `☠ ${r.text}` : `★ ${r.text}` }),
+        el('td', { textContent: when(r.at) }),
+      ]),
+    ),
+  );
+}
+
+async function loadStats() {
+  try {
+    renderStats(await api('GET', '/api/stats'));
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+$('btn-stats-refresh').onclick = loadStats;
+$('btn-stats-reset').onclick = async () => {
+  if (!confirm('Remettre toutes les stats à zéro ? Le temps de jeu, les morts et les progrès de tous les joueurs seront effacés.')) return;
+  try {
+    renderStats(await api('POST', '/api/stats/reset'));
+    toast('Stats remises à zéro');
+  } catch (err) {
+    toast(err.message, true);
+  }
+};
 $('btn-players-clear').onclick = async () => {
   if (!confirm("Effacer l'historique des activités ? La liste des joueurs est gardée.")) return;
   try {

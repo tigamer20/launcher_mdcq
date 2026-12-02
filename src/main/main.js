@@ -12,6 +12,7 @@ const { describe } = require('./progress');
 const updater = require('./updater');
 const legacy = require('./legacy');
 const presence = require('./presence');
+const gamestats = require('./gamestats');
 const control = require('./control');
 const discord = require('./discord');
 
@@ -423,6 +424,13 @@ ipcMain.handle('play', async (_event, options = {}) => {
     status('Lancement du jeu (le premier démarrage de NeoForge peut prendre quelques minutes)...', null);
     const server = !noServer && pack.autoConnect && pack.server;
     const child = minecraft.launch(ROOT, installed, { account, ramMb: settings.ramMb, server, gameDir });
+    // Stats tab of the admin website: deaths and advancements read in the game chat (only on this server)
+    gamestats.watch(child, {
+      name: account.name,
+      serverHost: pack.server?.host,
+      send: (report) => presence.reportStats(SERVER_URL, account, report),
+      keepAlive: () => presence.keepAwake(SERVER_URL),
+    });
 
     win.webContents.send('game-started');
     discordState.game = { startedAt: Date.now(), noServer: !server };

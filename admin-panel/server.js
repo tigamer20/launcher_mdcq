@@ -22,6 +22,7 @@ const { signHeaders, verify: verifySignature, sha256 } = require('../paper-agent
 const github = require('./github');
 const storage = require('./storage');
 const players = require('./players');
+const stats = require('./stats');
 const editor = require('./modpack-editor');
 const accounts = require('./accounts');
 const gallery = require('./gallery');
@@ -291,8 +292,10 @@ const PERMISSION_RULES = [
   [/^\/api\/gallery(\/|$)/, 'gallery'],
   [/^\/api\/files$/, 'files'],
   [/^\/api\/players(\/|$)/, 'players'],
+  [/^\/api\/stats(\/|$)/, 'players'],
   [/^\/api\/accounts$/, 'accounts'],
 ];
+const statsIds = new Map(); // session ids of the stats reports already counted (see /api/stats/report)
 const permissionFor = (pathname) => PERMISSION_RULES.find(([pattern]) => pattern.test(pathname))?.[1] || null;
 
 // ---------------------------------------------------------------------------
@@ -718,6 +721,28 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { ok: true });
   }
 
+  // Public: launchers send the deaths and advancements of their player (read in the game chat), checked with
+  // Mojang like /api/players/seen, so a player can only send their own (see stats.js).
+  if (req.method === 'POST' && url.pathname === '/api/stats/report') {
+    const limit = failures.get(`stats:${ip}`);
+    const now = Date.now();
+    const count = limit && limit.until > now ? limit.count + 1 : 1;
+    failures.set(`stats:${ip}`, { count, until: limit && limit.until > now ? limit.until : now + 10 * 60_000 });
+    if (count > 30) throw httpError(429, 'Trop de requêtes');
+    const body = await readJson(req);
+    const name = String(body.name || '');
+    const serverId = String(body.serverId || '');
+    if (!/^[A-Za-z0-9_]{1,16}$/.test(name) || !/^[0-9a-f]{40}$/.test(serverId)) throw httpError(400, 'Données invalides');
+    // A report can't be counted twice
+    for (const [id, time] of statsIds) if (now - time > 5 * 60_000) statsIds.delete(id);
+    if (statsIds.has(serverId)) throw httpError(409, 'Déjà reçu');
+    statsIds.set(serverId, now);
+    const profile = await players.verify(name, serverId).catch(() => null);
+    if (!profile) throw httpError(403, 'Compte Minecraft non vérifié');
+    stats.report(profile, body);
+    return sendJson(res, 200, { ok: true });
+  }
+
   // The agent sends its address (signed with AGENT_SECRET): see receiveAgentUrl().
   if (req.method === 'POST' && url.pathname === '/api/agent/url') return sendJson(res, 200, await receiveAgentUrl(req));
 
@@ -802,6 +827,12 @@ async function handleApi(req, res, url) {
 
   // Players who used the launcher
   if (req.method === 'GET' && url.pathname === '/api/players') return sendJson(res, 200, players.list());
+  // Stats tab: play time, deaths, advancements (see stats.js)
+  if (req.method === 'GET' && url.pathname === '/api/stats') return sendJson(res, 200, stats.list());
+  if (req.method === 'POST' && url.pathname === '/api/stats/reset') {
+    stats.reset();
+    return sendJson(res, 200, stats.list());
+  }
   // "Effacer l'historique": the recent activity only, the players stay.
   if (req.method === 'POST' && url.pathname === '/api/players/clear') {
     players.clearHistory();
@@ -894,6 +925,25 @@ async function start() {
     secret: process.env.DATA_KEY || (PASSWORD_OK ? PASSWORD : null),
     save: storage.configured() ? (relative, buffer) => storage.saveFile(relative, buffer) : null,
   });
+  stats.init({
+    dataDir: DATA_DIR,
+    secret: process.env.DATA_KEY || (PASSWORD_OK ? PASSWORD : null),
+    save: storage.configured() ? (relative, buffer) => storage.saveFile(relative, buffer) : null,
+  });
+  // Stats tab: who is online, every minute (play time). Never overlaps: a slow server skips a turn.
+  let polling = false;
+  setInterval(async () => {
+    const { server, versionId } = readPack();
+    if (polling || !server?.host) return;
+    polling = true;
+    try {
+      stats.poll(await pingServer(server.host, server.port, { minecraftVersion: versionId }));
+    } catch (err) {
+      console.error(`Stats : ${err.message}`);
+    } finally {
+      polling = false;
+    }
+  }, 60_000).unref();
   loadReportedAgentUrl();
   gallery.init({
     dataDir: DATA_DIR,
@@ -909,7 +959,7 @@ async function start() {
     save: storage.configured() ? (relative, buffer) => storage.saveFile(relative, buffer) : null,
   });
   // Render stops the website when it sleeps or redeploys: save the latest players on GitHub first.
-  process.once('SIGTERM', () => players.flush().finally(() => process.exit(0)));
+  process.once('SIGTERM', () => Promise.allSettled([players.flush(), stats.flush()]).finally(() => process.exit(0)));
   // Old versions stored the beta key in clear text: keep only its hash.
   const pack = readPack();
   // News written before authors existed get an id (their author stays unknown), so editing them keeps it that way.

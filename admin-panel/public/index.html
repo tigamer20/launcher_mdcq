@@ -31,6 +31,7 @@
           <button class="nav active" data-tab="dashboard">Tableau de bord</button>
           <button class="nav" data-tab="server" data-perm="server">Serveur</button>
           <button class="nav" data-tab="players" data-perm="players">Joueurs</button>
+          <button class="nav" data-tab="stats" data-perm="players">Stats</button>
           <button class="nav" data-tab="modpack" data-perm="modpack">Modpack</button>
           <button class="nav" data-tab="plugins" data-perm="plugins" id="nav-addons">Mods du serveur</button>
           <button class="nav" data-tab="editor" data-perm="serverFiles">Fichiers du serveur</button>
@@ -483,6 +484,47 @@
             <table class="files players">
               <tbody id="players-events"></tbody>
             </table>
+          </div>
+        </section>
+
+        <section class="tab" id="tab-stats" hidden>
+          <div class="row between">
+            <h1>Stats des joueurs</h1>
+            <span class="row">
+              <button class="ghost" id="btn-stats-refresh">Actualiser</button>
+              <button class="ghost" id="btn-stats-reset">Remettre à zéro</button>
+            </span>
+          </div>
+          <p class="muted">
+            Temps de jeu : le site regarde qui est connecté au serveur toutes les minutes (tous les joueurs, launcher ou
+            non). Au-delà de 12 joueurs en ligne, le serveur ne montre pas tous les noms et le compte devient approximatif.
+            Morts et progrès : envoyés par le launcher (1.5 ou plus) quand le joueur joue sur le serveur. Pas de mod ni d'agent.
+          </p>
+          <p class="card agent-error" id="stats-off" hidden>
+            Ajoute ADMIN_PASSWORD (ou DATA_KEY) sur Render pour garder les stats.
+          </p>
+          <div class="stats">
+            <div class="card stat"><span class="muted">Temps de jeu total</span><strong id="stats-time">-</strong></div>
+            <div class="card stat"><span class="muted">Joueurs vus</span><strong id="stats-players">-</strong></div>
+            <div class="card stat"><span class="muted">Morts</span><strong id="stats-deaths">-</strong></div>
+            <div class="card stat"><span class="muted">Record de joueurs en ligne</span><strong id="stats-peak">-</strong></div>
+          </div>
+          <div class="card">
+            <table class="files players">
+              <thead>
+                <tr><th>#</th><th>Joueur</th><th>Temps de jeu</th><th>Sessions</th><th>Dernière fois en ligne</th><th>Morts</th><th>Cause la plus fréquente</th><th>Progrès</th></tr>
+              </thead>
+              <tbody id="stats-list"></tbody>
+            </table>
+            <p class="muted" id="stats-empty" hidden>Pas encore de stats : elles commencent dès qu'un joueur est en ligne.</p>
+            <p class="muted" id="stats-since"></p>
+          </div>
+          <div class="card">
+            <h2>Dernières morts et progrès</h2>
+            <table class="files players">
+              <tbody id="stats-recent"></tbody>
+            </table>
+            <p class="muted" id="stats-recent-empty" hidden>Rien pour l'instant.</p>
           </div>
         </section>
 

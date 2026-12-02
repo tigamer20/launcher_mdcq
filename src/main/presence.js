@@ -66,4 +66,30 @@ async function submitPhoto(serverUrl, account, name, bytes) {
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `Erreur ${res.status}`);
 }
 
-module.exports = { report, loggedOut, submitPhoto };
+/** Sends the deaths and advancements read in the game (see gamestats.js) for the "Stats" tab. */
+async function reportStats(serverUrl, account, stats) {
+  try {
+    if (!serverUrl || !account?.accessToken) return;
+    const serverId = await joinSession(account);
+    if (!serverId) return;
+    await fetch(new URL('api/stats/report', serverUrl), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: account.name, serverId, deaths: stats.deaths, advancements: stats.advancements }),
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch {
+    // the website is asleep or offline: not important
+  }
+}
+
+/** While the game runs: keeps the website awake, so it keeps counting the play time (Stats tab). */
+async function keepAwake(serverUrl) {
+  try {
+    if (serverUrl) await fetch(new URL('healthz', serverUrl), { signal: AbortSignal.timeout(15000) });
+  } catch {
+    // not important
+  }
+}
+
+module.exports = { report, loggedOut, submitPhoto, reportStats, keepAwake };
