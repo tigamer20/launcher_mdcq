@@ -4,6 +4,7 @@
 mod config;
 mod control;
 mod download;
+mod events;
 mod http;
 mod paths;
 mod progress;
