@@ -116,19 +116,39 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+      # launcher-rs/ comes with the rust-launcher branch. Before 2.0.0 a release without it is still published
+      # (Electron file update only; bridge.js never migrates below 2.0.0). From 2.0.0 it is required.
+      - name: Is there a Rust launcher to build?
+        id: check
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          if [ -f launcher-rs/Cargo.toml ]; then echo "build=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "${RELEASE_VERSION%%.*}" -ge 2 ]; then
+            echo "::error::launcher-rs/ is missing: version $RELEASE_VERSION needs the Rust launcher (merge rust-launcher first)"
+            exit 1
+          fi
+          echo "::warning::launcher-rs/ is missing: release $RELEASE_VERSION is published without the Rust launcher"
+          echo "build=false" >> "$GITHUB_OUTPUT"
+
+      - if: steps.check.outputs.build == 'true'
+        uses: actions/setup-node@v4
         with:
           node-version: 22
 
-      - uses: dtolnay/rust-toolchain@stable
+      - if: steps.check.outputs.build == 'true'
+        uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@v2
+      - if: steps.check.outputs.build == 'true'
+        uses: Swatinem/rust-cache@v2
         with:
           workspaces: launcher-rs
 
       # The Rust launcher builds launcher.config.json (repo root) in with include_str!, and its version comes
       # from Cargo.toml (CARGO_PKG_VERSION, "-dev" kept for betas).
-      - name: Configure the launcher
+      - if: steps.check.outputs.build == 'true'
+        name: Configure the launcher
         run: |
           node tools/ci-config.js
           node tools/rust-version.js launcher-rs/Cargo.toml
@@ -138,10 +158,21 @@ jobs:
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
           RELEASE_NAME: ${{ needs.version.outputs.name }}
 
-      - name: Build
+      # Static MSVC runtime: the exe must run without vcruntime140.dll (not shipped by the Electron install, missing
+      # on some clean Windows). bridge.js also runs "--version" before the swap, so a binary that can't start is
+      # never put in place.
+      - if: steps.check.outputs.build == 'true'
+        name: Build
         run: cargo build --release --manifest-path launcher-rs/Cargo.toml
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
 
-      - name: Release files and checksums
+      - if: steps.check.outputs.build == 'true'
+        name: Check that the exe does not need the VC++ runtime
+        run: node tools/pe-imports.js launcher-rs/target/release/atm-launcher.exe --forbid "^(vcruntime|msvcp)[0-9]+|^api-ms-win-crt-"
+
+      - if: steps.check.outputs.build == 'true'
+        name: Release files and checksums
         shell: bash
         run: |
           mkdir -p dist-rs
@@ -151,34 +182,57 @@ jobs:
           for f in atm-launcher-windows.exe ATM-Setup.exe; do sha256sum "$f" | sed 's/ \*/  /' > "$f.sha256"; done
           cat *.sha256
 
-      - uses: actions/upload-artifact@v4
+      - if: steps.check.outputs.build == 'true'
+        uses: actions/upload-artifact@v4
         with:
           name: rust-windows
           path: dist-rs/*
 
   rust-linux:
     needs: version
-    # The oldest supported runner: the binary then runs on older glibc versions too.
+    # The oldest supported runner (glibc 2.35): players on an older glibc can't run the binary, which bridge.js's
+    # "--version" probe detects before the swap (they stay on the Electron launcher).
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+      # launcher-rs/ comes with the rust-launcher branch. Before 2.0.0 a release without it is still published
+      # (Electron file update only; bridge.js never migrates below 2.0.0). From 2.0.0 it is required.
+      - name: Is there a Rust launcher to build?
+        id: check
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          if [ -f launcher-rs/Cargo.toml ]; then echo "build=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "${RELEASE_VERSION%%.*}" -ge 2 ]; then
+            echo "::error::launcher-rs/ is missing: version $RELEASE_VERSION needs the Rust launcher (merge rust-launcher first)"
+            exit 1
+          fi
+          echo "::warning::launcher-rs/ is missing: release $RELEASE_VERSION is published without the Rust launcher"
+          echo "build=false" >> "$GITHUB_OUTPUT"
+
+      - if: steps.check.outputs.build == 'true'
+        uses: actions/setup-node@v4
         with:
           node-version: 22
 
-      - name: System libraries for the window (X11, Wayland, OpenGL)
+      - if: steps.check.outputs.build == 'true'
+        name: System libraries for the window (X11, Wayland, OpenGL)
         run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
 
-      - uses: dtolnay/rust-toolchain@stable
+      - if: steps.check.outputs.build == 'true'
+        uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@v2
+      - if: steps.check.outputs.build == 'true'
+        uses: Swatinem/rust-cache@v2
         with:
           workspaces: launcher-rs
 
-      - name: Configure the launcher
+      - if: steps.check.outputs.build == 'true'
+        name: Configure the launcher
         run: |
           node tools/ci-config.js
           node tools/rust-version.js launcher-rs/Cargo.toml
@@ -188,12 +242,20 @@ jobs:
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
           RELEASE_NAME: ${{ needs.version.outputs.name }}
 
-      - name: Build
+      - if: steps.check.outputs.build == 'true'
+        name: Build
         run: cargo build --release --manifest-path launcher-rs/Cargo.toml
+
+      # Players whose glibc is older than this can't run the binary: bridge.js's "--version" probe catches it and
+      # keeps them on the Electron launcher (retried once a day). Printed here so the floor is known per release.
+      - if: steps.check.outputs.build == 'true'
+        name: Minimum glibc needed
+        run: objdump -T launcher-rs/target/release/atm-launcher | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
 
       # ATM-Launcher.AppImage is the same ELF binary under the name the download page and old links use
       # (it runs fine with that name; it is not a real AppImage). Installed Electron AppImages are replaced by bridge.js.
-      - name: Release files and checksums
+      - if: steps.check.outputs.build == 'true'
+        name: Release files and checksums
         run: |
           mkdir -p dist-rs
           install -m 755 launcher-rs/target/release/atm-launcher dist-rs/atm-launcher-linux
@@ -202,7 +264,8 @@ jobs:
           for f in atm-launcher-linux ATM-Launcher.AppImage; do sha256sum "$f" > "$f.sha256"; done
           cat *.sha256
 
-      - uses: actions/upload-artifact@v4
+      - if: steps.check.outputs.build == 'true'
+        uses: actions/upload-artifact@v4
         with:
           name: rust-linux
           path: dist-rs/*
@@ -227,11 +290,15 @@ jobs:
           # Dev versions are pre-releases: launchers only install the latest official release.
           EXTRA=()
           if [ "$PRERELEASE" = "true" ]; then EXTRA=(--prerelease --latest=false); fi
-          gh release create "$TAG" out/electron-update/* \
-            out/rust-windows/atm-launcher-windows.exe out/rust-windows/atm-launcher-windows.exe.sha256 \
-            out/rust-windows/ATM-Setup.exe out/rust-windows/ATM-Setup.exe.sha256 \
-            out/rust-linux/atm-launcher-linux out/rust-linux/atm-launcher-linux.sha256 \
-            out/rust-linux/ATM-Launcher.AppImage out/rust-linux/ATM-Launcher.AppImage.sha256 \
+          # The Rust files are absent only for a pre-2.0.0 release built without launcher-rs/ (see rust-* jobs).
+          RUST=()
+          for f in atm-launcher-windows.exe ATM-Setup.exe; do
+            if [ -f "out/rust-windows/$f" ]; then RUST+=("out/rust-windows/$f" "out/rust-windows/$f.sha256"); fi
+          done
+          for f in atm-launcher-linux ATM-Launcher.AppImage; do
+            if [ -f "out/rust-linux/$f" ]; then RUST+=("out/rust-linux/$f" "out/rust-linux/$f.sha256"); fi
+          done
+          gh release create "$TAG" out/electron-update/* "${RUST[@]}" \
             --target "$GITHUB_SHA" \
             --title "$TITLE" \
             --notes-file out/notes/release-notes.md \

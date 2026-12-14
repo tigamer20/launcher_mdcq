@@ -23,6 +23,9 @@ const asset = (name, size = 10) => ({ name, size, browser_download_url: `https:/
 const release = (tag, names, extra = {}) => ({ tag_name: tag, draft: false, prerelease: tag.endsWith('-dev'), assets: names.map((n) => asset(n)), ...extra });
 const BOTH = ['atm-launcher-windows.exe', 'atm-launcher-windows.exe.sha256', 'atm-launcher-linux', 'atm-launcher-linux.sha256'];
 
+// A fake child that just runs Node code.
+const nodeChild = (code, opts = {}) => spawn(process.execPath, ['-e', code], { stdio: opts.stdio || 'ignore' });
+
 // A fake "Rust binary": runs a small Node script, so spawn() behaves like the real thing.
 function fakeBinary(dir, body) {
   const script = path.join(dir, `fake-${crypto.randomBytes(4).toString('hex')}.js`);
@@ -38,10 +41,18 @@ test('assetName per OS', () => {
   assert.equal(bridge.assetName('darwin'), null);
 });
 
-test('candidateTags', () => {
-  assert.deepEqual(bridge.candidateTags('2.0.0'), ['v2.0.0', 'v2.0.0-dev']);
+test('candidateTags: only the running version\'s own tag (official never gets the beta)', () => {
+  assert.deepEqual(bridge.candidateTags('2.0.0'), ['v2.0.0']);
   assert.deepEqual(bridge.candidateTags('2.0.0-dev'), ['v2.0.0-dev']);
-  assert.deepEqual(bridge.candidateTags('v2.1.0'), ['v2.1.0', 'v2.1.0-dev']);
+  assert.deepEqual(bridge.candidateTags('v2.1.0'), ['v2.1.0']);
+});
+
+test('isRustEra: 2.0.0 and its beta, not before', () => {
+  assert.equal(bridge.isRustEra('2.0.0'), true);
+  assert.equal(bridge.isRustEra('2.0.0-dev'), true);
+  assert.equal(bridge.isRustEra('2.3.1'), true);
+  assert.equal(bridge.isRustEra('1.9.9'), false);
+  assert.equal(bridge.isRustEra('1.5.0-dev'), false);
 });
 
 test('pickRelease: exact tag, platform asset and checksum', () => {
@@ -54,13 +65,13 @@ test('pickRelease: exact tag, platform asset and checksum', () => {
   assert.equal(bridge.pickRelease(releases, '2.0.0', 'darwin'), null);
 });
 
-test('pickRelease: falls back to the -dev release, skips drafts, needs the .sha256', () => {
-  assert.equal(bridge.pickRelease([release('v2.0.0-dev', BOTH)], '2.0.0', 'linux').release.tag_name, 'v2.0.0-dev');
+test('pickRelease: never falls back to the -dev release, skips drafts, needs the .sha256', () => {
+  assert.equal(bridge.pickRelease([release('v2.0.0-dev', BOTH)], '2.0.0', 'linux'), null);
   assert.equal(bridge.pickRelease([release('v2.0.0', BOTH, { draft: true })], '2.0.0', 'linux'), null);
   assert.equal(bridge.pickRelease([release('v2.0.0', ['atm-launcher-linux'])], '2.0.0', 'linux'), null);
-  // official release without the Rust asset, beta with it: the beta is used
+  // official release without the Rust asset, beta with it: nothing (an official player stays official)
   const mixed = [release('v2.0.0', ['app-update.json']), release('v2.0.0-dev', BOTH)];
-  assert.equal(bridge.pickRelease(mixed, '2.0.0', 'win32').release.tag_name, 'v2.0.0-dev');
+  assert.equal(bridge.pickRelease(mixed, '2.0.0', 'win32'), null);
   assert.equal(bridge.pickRelease([release('v1.9.0', BOTH)], '2.0.0', 'win32'), null);
   assert.equal(bridge.pickRelease(null, '2.0.0', 'win32'), null);
   assert.equal(bridge.pickRelease([null, {}], '2.0.0', 'win32'), null);
@@ -78,8 +89,11 @@ test('parseSha256', () => {
 });
 
 test('shouldMigrate', () => {
-  const base = { platform: 'win32', isPackaged: true, env: {}, settings: {}, now: 10_000_000 };
+  const base = { platform: 'win32', isPackaged: true, version: '2.0.0', env: {}, settings: {}, now: 100_000_000 };
   assert.equal(bridge.shouldMigrate(base).ok, true);
+  assert.equal(bridge.shouldMigrate({ ...base, version: '2.0.0-dev' }).ok, true);
+  assert.equal(bridge.shouldMigrate({ ...base, version: '1.9.0' }).ok, false); // not gated -> never before 2.0.0
+  assert.equal(bridge.shouldMigrate({ ...base, version: '1.9.0', env: { ATM_FORCE_BRIDGE: '1' } }).ok, false);
   assert.equal(bridge.shouldMigrate({ ...base, isPackaged: false }).ok, false);
   assert.equal(bridge.shouldMigrate({ ...base, isPackaged: false, env: { ATM_FORCE_BRIDGE: '1' } }).ok, true);
   assert.equal(bridge.shouldMigrate({ ...base, platform: 'darwin' }).ok, false);
@@ -92,43 +106,106 @@ test('shouldMigrate', () => {
   assert.equal(bridge.shouldMigrate(failed(bridge.RETRY_AFTER_MS + 1)).ok, true);
   assert.equal(bridge.shouldMigrate(failed(-60_000)).ok, true); // clock went back: don't block forever
   assert.equal(bridge.shouldMigrate({ ...base, settings: { rustMigrationFailedAt: null } }).ok, true);
+  // install folder not writable: once a day only
+  const blocked = (ago) => ({ ...base, settings: { rustMigrationFailedAt: base.now - ago, rustMigrationBlocked: 'install-dir-not-writable' } });
+  assert.equal(bridge.shouldMigrate(blocked(bridge.RETRY_AFTER_MS + 1)).ok, false);
+  assert.equal(bridge.shouldMigrate(blocked(bridge.BLOCKED_RETRY_AFTER_MS + 1)).ok, true);
 });
 
-test('swapWindows: replaces the exe and keeps the old one as .old', () => {
+test('canWriteDir and isPermissionError', () => {
+  const dir = tmpDir();
+  assert.equal(bridge.canWriteDir(dir).ok, true);
+  assert.deepEqual(fs.readdirSync(dir), []);
+  const eperm = Object.assign(new Error('EPERM'), { code: 'EPERM' });
+  const roFs = { ...fs, writeFileSync: () => { throw eperm; } };
+  const res = bridge.canWriteDir(dir, { fsImpl: roFs });
+  assert.equal(res.ok, false);
+  assert.equal(bridge.isPermissionError(res.error), true);
+  assert.equal(bridge.isPermissionError(new Error('x')), false);
+  assert.equal(bridge.canWriteDir(path.join(dir, 'missing')).ok, false);
+});
+
+test('acquireLock: one bridge at a time, stale lock taken over', () => {
+  const dir = path.join(tmpDir(), 'rust-migration');
+  const release1 = bridge.acquireLock(dir);
+  assert.equal(typeof release1, 'function');
+  assert.equal(bridge.acquireLock(dir), null);
+  release1();
+  const release2 = bridge.acquireLock(dir);
+  assert.equal(typeof release2, 'function');
+  assert.equal(typeof bridge.acquireLock(dir, { now: Date.now() + 60 * 60_000 }), 'function'); // crashed holder
+});
+
+test('swapWindows: replaces the exe through .new and keeps the old one as .old', () => {
   const dir = tmpDir();
   const exe = path.join(dir, 'ATM Launcher.exe');
   const rust = path.join(dir, 'rust.exe');
   fs.writeFileSync(exe, 'electron');
   fs.writeFileSync(rust, 'rust');
   fs.writeFileSync(`${exe}.old`, 'leftover of an earlier attempt');
-  const swap = bridge.swapWindows({ execPath: exe, newBinary: rust });
+  fs.writeFileSync(`${exe}.new`, 'half copy of an earlier attempt');
+  const swap = bridge.swapWindows({ execPath: exe, newBinary: rust, expectedSha256: sha256('rust') });
   assert.equal(swap.target, exe);
   assert.equal(fs.readFileSync(exe, 'utf8'), 'rust');
   assert.equal(fs.readFileSync(`${exe}.old`, 'utf8'), 'electron');
+  assert.equal(fs.existsSync(`${exe}.new`), false);
   assert.equal(fs.readFileSync(rust, 'utf8'), 'rust'); // the download stays (the Rust side cleans it)
   swap.rollback();
   assert.equal(fs.readFileSync(exe, 'utf8'), 'electron');
-  assert.equal(fs.existsSync(`${exe}.old`), false);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['ATM Launcher.exe', 'rust.exe']);
 });
 
-test('swapWindows: copy failure renames back and throws', () => {
+test('swapWindows: copy failure or bad copy changes nothing', () => {
   const dir = tmpDir();
   const exe = path.join(dir, 'ATM Launcher.exe');
   fs.writeFileSync(exe, 'electron');
   const failingFs = { ...fs, copyFileSync: () => { throw new Error('disk full'); } };
   assert.throws(() => bridge.swapWindows({ execPath: exe, newBinary: path.join(dir, 'missing'), fsImpl: failingFs }), /disk full/);
-  assert.equal(fs.readFileSync(exe, 'utf8'), 'electron');
-  assert.equal(fs.existsSync(`${exe}.old`), false);
+  assert.deepEqual(fs.readdirSync(dir), ['ATM Launcher.exe']);
   // missing download: real copyFileSync fails the same way
   assert.throws(() => bridge.swapWindows({ execPath: exe, newBinary: path.join(dir, 'missing') }));
+  assert.deepEqual(fs.readdirSync(dir), ['ATM Launcher.exe']);
+  // copy whose SHA-256 is wrong
+  const rust = path.join(dir, 'rust.exe');
+  fs.writeFileSync(rust, 'rust');
+  assert.throws(() => bridge.swapWindows({ execPath: exe, newBinary: rust, expectedSha256: sha256('other') }), /corrompue/);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['ATM Launcher.exe', 'rust.exe']);
   assert.equal(fs.readFileSync(exe, 'utf8'), 'electron');
+});
+
+test('swapWindows: .new -> exe rename refused (antivirus) is retried, then undone', () => {
+  const dir = tmpDir();
+  const exe = path.join(dir, 'ATM Launcher.exe');
+  const rust = path.join(dir, 'rust.exe');
+  fs.writeFileSync(exe, 'electron');
+  fs.writeFileSync(rust, 'rust');
+  let refusals = 2;
+  const busy = Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+  const flakyFs = { ...fs, renameSync: (a, b) => { if (a.endsWith('.new') && refusals-- > 0) throw busy; return fs.renameSync(a, b); } };
+  bridge.swapWindows({ execPath: exe, newBinary: rust, fsImpl: flakyFs, retry: { delayMs: 1 } });
+  assert.equal(fs.readFileSync(exe, 'utf8'), 'rust');
+  // always refused: the Electron exe is renamed back, nothing else left
+  fs.writeFileSync(exe, 'electron');
+  fs.rmSync(`${exe}.old`);
+  const deadFs = { ...fs, renameSync: (a, b) => { if (a.endsWith('.new')) throw busy; return fs.renameSync(a, b); } };
+  assert.throws(() => bridge.swapWindows({ execPath: exe, newBinary: rust, fsImpl: deadFs, retry: { delayMs: 1 } }), /EBUSY/);
+  assert.equal(fs.readFileSync(exe, 'utf8'), 'electron');
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['ATM Launcher.exe', 'rust.exe']);
 });
 
 test('swapWindows: rename failure changes nothing', () => {
   const dir = tmpDir();
   const exe = path.join(dir, 'ATM Launcher.exe');
-  assert.throws(() => bridge.swapWindows({ execPath: exe, newBinary: exe })); // exe doesn't exist
-  assert.deepEqual(fs.readdirSync(dir), []);
+  const rust = path.join(dir, 'rust.exe');
+  fs.writeFileSync(rust, 'rust');
+  assert.throws(() => bridge.swapWindows({ execPath: exe, newBinary: rust })); // exe doesn't exist
+  assert.deepEqual(fs.readdirSync(dir), ['rust.exe']);
+  // not writable (Program Files): EPERM, nothing changed
+  fs.writeFileSync(exe, 'electron');
+  const eperm = Object.assign(new Error('EPERM'), { code: 'EPERM' });
+  const roFs = { ...fs, copyFileSync: () => { throw eperm; }, renameSync: () => { throw eperm; } };
+  assert.throws(() => bridge.swapWindows({ execPath: exe, newBinary: rust, fsImpl: roFs }), (err) => bridge.isPermissionError(err));
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['ATM Launcher.exe', 'rust.exe']);
 });
 
 test('swapLinux: atomic replace of the AppImage, executable', () => {
@@ -138,12 +215,29 @@ test('swapLinux: atomic replace of the AppImage, executable', () => {
   fs.mkdirSync(path.dirname(rust));
   fs.writeFileSync(appImage, 'electron appimage', { mode: 0o755 });
   fs.writeFileSync(rust, 'rust elf', { mode: 0o644 });
+  fs.writeFileSync(path.join(dir, '.ATM-Launcher.AppImage.migrating-7'), 'crashed earlier attempt');
   const swap = bridge.swapLinux({ appImage, newBinary: rust, pid: 42 });
   assert.equal(swap.target, appImage);
-  assert.equal(swap.rollback, null);
   assert.equal(fs.readFileSync(appImage, 'utf8'), 'rust elf');
+  assert.equal(fs.readFileSync(`${appImage}.old`, 'utf8'), 'electron appimage');
   if (process.platform !== 'win32') assert.equal(fs.statSync(appImage).mode & 0o777, 0o755); // no mode bits on Windows
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['ATM-Launcher.AppImage', 'ATM-Launcher.AppImage.old', 'rust-migration']);
+  swap.rollback();
+  assert.equal(fs.readFileSync(appImage, 'utf8'), 'electron appimage');
   assert.deepEqual(fs.readdirSync(dir).sort(), ['ATM-Launcher.AppImage', 'rust-migration']);
+});
+
+test('swapLinux: no hard links (FAT, ...) -> .old is a copy', () => {
+  const dir = tmpDir();
+  const appImage = path.join(dir, 'ATM-Launcher.AppImage');
+  const rust = path.join(dir, 'rust');
+  fs.writeFileSync(appImage, 'electron appimage');
+  fs.writeFileSync(rust, 'rust');
+  const noLinkFs = { ...fs, linkSync: () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); } };
+  const swap = bridge.swapLinux({ appImage, newBinary: rust, fsImpl: noLinkFs });
+  assert.equal(fs.readFileSync(appImage, 'utf8'), 'rust');
+  swap.rollback();
+  assert.equal(fs.readFileSync(appImage, 'utf8'), 'electron appimage');
 });
 
 test('swapLinux: failures leave the AppImage untouched and no temp file', () => {
@@ -188,11 +282,32 @@ test('importAccount: non-zero exit, timeout and spawn error reject', async () =>
   await assert.rejects(bridge.importAccount(path.join(dir, 'does-not-exist'), acc), /ENOENT/);
 });
 
+test('probeBinary: exit 0 with the running version, anything else rejects', async () => {
+  const dir = tmpDir();
+  const prints = (text, code = 0) => fakeBinary(dir, `process.stdout.write(${JSON.stringify(text)});process.exit(${code})`);
+  assert.equal(await bridge.probeBinary('/b', '2.0.0', { spawnImpl: prints('ATM Launcher 2.0.0\n') }), 'ATM Launcher 2.0.0');
+  assert.equal(await bridge.probeBinary('/b', '2.0.0-dev', { spawnImpl: prints('2.0.0-dev') }), '2.0.0-dev');
+  await assert.rejects(bridge.probeBinary('/b', '2.0.0', { spawnImpl: prints('ATM Launcher 2.0.0-dev') }), /pas la version/); // beta binary
+  await assert.rejects(bridge.probeBinary('/b', '2.0.0', { spawnImpl: prints('ATM Launcher 12.0.0') }), /pas la version/);
+  await assert.rejects(bridge.probeBinary('/b', '2.0.0', { spawnImpl: prints('GLIBC_2.34 not found', 1) }), /ne démarre pas.*code 1.*GLIBC/);
+  await assert.rejects(bridge.probeBinary('/b', '2.0.0', { spawnImpl: fakeBinary(dir, 'setTimeout(()=>{},60000)'), timeoutMs: 300 }), /ne répond pas/);
+  await assert.rejects(bridge.probeBinary(path.join(dir, 'does-not-exist'), '2.0.0'), /ENOENT/);
+});
+
+test('waitForStart: still running or exit 0 resolves, early error exit rejects', async () => {
+  const running = nodeChild('setTimeout(()=>{},5000)');
+  await bridge.waitForStart(running, { watchMs: 200 });
+  running.kill();
+  await bridge.waitForStart(nodeChild(''), { watchMs: 3000 });
+  await assert.rejects(bridge.waitForStart(nodeChild('process.exit(3)'), { watchMs: 3000 }), /code 3/);
+  await assert.rejects(bridge.waitForStart(spawn(path.join(os.tmpdir(), 'atm-no-such-binary'), []), { watchMs: 3000 }), /ENOENT/);
+});
+
 // ---------------------------------------------------------------------------
 // migrateCore with a fake GitHub, a fake download and a fake Rust binary
 // ---------------------------------------------------------------------------
 
-function fakeWorld({ platform = 'win32', binaryData = 'RUST BINARY', checksumFor = null, version = '2.0.0', importExit = 0, startFails = false } = {}) {
+function fakeWorld({ platform = 'win32', binaryData = 'RUST BINARY', checksumFor = null, version = '2.0.0', importExit = 0, startFails = false, startExit = 0, probe = null } = {}) {
   const dir = tmpDir();
   const name = bridge.assetName(platform);
   const sums = sha256(checksumFor ?? binaryData);
@@ -238,10 +353,16 @@ function fakeWorld({ platform = 'win32', binaryData = 'RUST BINARY', checksumFor
     loadAccount: () => ({ name: 'Steve', uuid: 'abc', loginAt: 1, refreshToken: 'secret' }),
     spawnImpl: (bin, args, opts) => {
       if (args[0] === '--import-account') return importer(bin, args, opts);
+      if (args[0] === '--version') {
+        calls.probed = (calls.probed || 0) + 1;
+        return nodeChild(probe ?? `process.stdout.write('ATM Launcher ${version}\\n')`, { stdio: ['ignore', 'pipe', 'pipe'] });
+      }
       calls.spawned.push({ bin, args, opts, content: fs.readFileSync(bin, 'utf8') });
       if (startFails) return spawn(path.join(dir, 'nope'), [], opts); // emits 'error' (ENOENT)
-      return spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
+      return nodeChild(startExit ? `process.exit(${startExit})` : '');
     },
+    retry: { delayMs: 1 },
+    homeDir: dir,
     send: (s) => calls.sent.push(s),
     log: (m) => calls.log.push(m),
   };
@@ -261,22 +382,54 @@ test('migrateCore (Windows): download, verify, import, swap, start --migrated', 
   assert.equal(w.calls.spawned[0].opts.detached, true);
   assert.equal(w.calls.spawned[0].opts.windowsHide, false);
   assert.equal(w.calls.spawned[0].opts.stdio, 'ignore');
+  assert.equal(w.calls.spawned[0].opts.cwd, path.dirname(w.execPath));
   assert.equal(w.calls.spawned[0].content, 'RUST BINARY');
+  assert.equal(w.calls.probed, 1);
+  assert.equal(fs.existsSync(`${w.execPath}.new`), false);
   assert.equal(w.calls.github[0], 'https://api.test/repos/owner/repo/releases/tags/v2.0.0');
   assert.deepEqual([...new Set(w.calls.sent.map((s) => s.phase))], ['preparing', 'downloading', 'installing', 'restarting']);
 });
 
-test('migrateCore (Linux): replaces the AppImage, uses the -dev release when the official one is missing', async () => {
+test('migrateCore (Linux, beta): replaces the AppImage from the v2.0.0-dev release', async () => {
   const w = fakeWorld({ platform: 'linux', version: '2.0.0-dev' });
-  w.ctx.version = '2.0.0'; // running "2.0.0" but only v2.0.0-dev exists in the fake GitHub
   await bridge.migrateCore(w.ctx);
   assert.equal(fs.readFileSync(w.appImage, 'utf8'), 'RUST BINARY');
+  assert.equal(fs.readFileSync(`${w.appImage}.old`, 'utf8'), 'ELECTRON');
   if (process.platform !== 'win32') assert.equal(fs.statSync(w.appImage).mode & 0o777, 0o755); // no mode bits on Windows
   assert.equal(w.calls.spawned[0].bin, w.appImage);
-  assert.deepEqual(w.calls.github.slice(0, 2), [
-    'https://api.test/repos/owner/repo/releases/tags/v2.0.0',
-    'https://api.test/repos/owner/repo/releases/tags/v2.0.0-dev',
-  ]);
+  assert.equal(w.calls.spawned[0].opts.cwd, w.dir);
+  assert.equal(w.calls.github[0], 'https://api.test/repos/owner/repo/releases/tags/v2.0.0-dev');
+});
+
+test('migrateCore: an official player never gets the beta binary', async () => {
+  const w = fakeWorld({ platform: 'linux', version: '2.0.0-dev' });
+  w.ctx.version = '2.0.0'; // running "2.0.0" but only v2.0.0-dev exists in the fake GitHub
+  await assert.rejects(bridge.migrateCore(w.ctx), /introuvable/);
+  assert.deepEqual(w.calls.github, ['https://api.test/repos/owner/repo/releases/tags/v2.0.0']);
+  assert.equal(w.calls.download, 0);
+});
+
+test('migrateCore: a binary that cannot run here is never swapped in', async () => {
+  for (const platform of ['win32', 'linux']) {
+    const w = fakeWorld({ platform, probe: `process.stderr.write('version GLIBC_2.34 not found');process.exit(1)` });
+    await assert.rejects(bridge.migrateCore(w.ctx), (err) => /ne démarre pas/.test(err.message) && bridge.isLastingFailure(err));
+    const installed = platform === 'win32' ? w.execPath : w.appImage;
+    assert.equal(fs.readFileSync(installed, 'utf8'), 'ELECTRON');
+    assert.deepEqual(fs.readdirSync(path.dirname(installed)), [path.basename(installed)]);
+    assert.equal(fs.existsSync(w.importOut), false); // no account handed to a binary that can't run
+    assert.equal(w.calls.spawned.length, 0);
+  }
+});
+
+test('migrateCore: Rust launcher that exits with an error right after --migrated is rolled back (both OSes)', async () => {
+  for (const platform of ['win32', 'linux']) {
+    const w = fakeWorld({ platform, startExit: 1 });
+    await assert.rejects(bridge.migrateCore(w.ctx), /arrêté au démarrage/);
+    const installed = platform === 'win32' ? w.execPath : w.appImage;
+    assert.equal(fs.readFileSync(installed, 'utf8'), 'ELECTRON');
+    assert.deepEqual(fs.readdirSync(path.dirname(installed)), [path.basename(installed)]);
+    assert.ok(w.calls.log.includes('rolled back'));
+  }
 });
 
 test('migrateCore: wrong SHA-256 retries once, then fails with the install untouched', async () => {
