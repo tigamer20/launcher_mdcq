@@ -16,7 +16,7 @@ mod unzip;
 
 fn main() {
     // Migration: the Electron bridge pipes the decrypted account in (see account::import_from_stdin).
-    if std::env::args().any(|a| a == "--import-account") {
+    if std::env::args_os().any(|a| a == "--import-account") {
         std::process::exit(account::import_from_stdin());
     }
     println!("ATM Launcher {} — {}", config::VERSION, paths::root().display());

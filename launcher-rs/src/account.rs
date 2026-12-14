@@ -8,8 +8,19 @@ use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
-#[derive(Clone, Debug, Default, PartialEq)]
+/// Serializes every change to the account file: saves from different threads (startup refresh, Play, login)
+/// and a logout must never interleave (the JS wrote it from its single thread).
+static FILE_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock() -> MutexGuard<'static, ()> {
+    // A panic elsewhere while holding it does not make the file unusable.
+    FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[derive(Clone, Default, PartialEq)]
 pub struct Account {
     pub name: String,
     /// Minecraft profile id (32 hex digits, no dashes).
@@ -19,6 +30,20 @@ pub struct Account {
     pub refresh_token: String,
     /// When the player logged in with Microsoft (ms since epoch); an admin can log them out after that.
     pub login_at: Option<u64>,
+}
+
+/// By hand so the tokens never end up in a log or an error message.
+impl std::fmt::Debug for Account {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redact = |s: &str| if s.is_empty() { "" } else { "<redacted>" };
+        f.debug_struct("Account")
+            .field("name", &self.name)
+            .field("uuid", &self.uuid)
+            .field("access_token", &redact(&self.access_token))
+            .field("refresh_token", &redact(&self.refresh_token))
+            .field("login_at", &self.login_at)
+            .finish()
+    }
 }
 
 pub fn account_file() -> PathBuf {
@@ -38,10 +63,29 @@ pub fn save(account: &Account) -> std::io::Result<()> {
     save_to(&account_file(), account)
 }
 
+/// After a refresh: saves `fresh` only if the file still holds `previous` (same uuid and refresh token).
+/// Ok(false): the player was logged out meanwhile (an admin logout must stick, so nothing is written back).
+/// Ok(true) without writing: another login or refresh saved a newer account meanwhile, keep that one.
+pub fn save_if_unchanged(previous: &Account, fresh: &Account) -> std::io::Result<bool> {
+    save_if_unchanged_to(&account_file(), previous, fresh)
+}
+
 /// Forgets the account in both launchers (an admin logout or the player's choice must stick).
 pub fn logout() {
+    let _guard = lock();
     let _ = fs::remove_file(account_file());
     let _ = fs::remove_file(electron_account_file());
+}
+
+pub fn save_if_unchanged_to(path: &Path, previous: &Account, fresh: &Account) -> std::io::Result<bool> {
+    let _guard = lock();
+    let Some(current) = load_from(path) else {
+        return Ok(false);
+    };
+    if current.uuid == previous.uuid && current.refresh_token == previous.refresh_token {
+        save_locked(path, fresh)?;
+    }
+    Ok(true)
 }
 
 pub fn load_from(path: &Path) -> Option<Account> {
@@ -58,6 +102,11 @@ pub fn load_from(path: &Path) -> Option<Account> {
 }
 
 pub fn save_to(path: &Path, account: &Account) -> std::io::Result<()> {
+    let _guard = lock();
+    save_locked(path, account)
+}
+
+fn save_locked(path: &Path, account: &Account) -> std::io::Result<()> {
     let mut data = json!({ "name": account.name, "uuid": account.uuid });
     if let Some(at) = account.login_at {
         data["loginAt"] = json!(at);
@@ -80,8 +129,10 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
+    // A unique temp name: another process (--import-account) may be writing at the same time.
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
+    tmp.push(format!(".{}-{}.tmp", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
     let tmp = PathBuf::from(tmp);
     let mut opts = fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
@@ -114,7 +165,9 @@ fn parse_fields(v: &Value) -> Result<Account, String> {
     let text = |key: &str| v.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
     let name = text("name").ok_or("name manquant")?;
     let uuid = text("uuid").ok_or("uuid manquant")?;
-    if !uuid.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+    // A Minecraft profile id: 32 hex digits, dashes allowed.
+    let hex_digits = uuid.chars().filter(char::is_ascii_hexdigit).count();
+    if hex_digits != 32 || !uuid.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
         return Err("uuid invalide".into());
     }
     let refresh_token = text("refreshToken").ok_or("refreshToken manquant")?;
@@ -149,7 +202,7 @@ pub fn import_from(input: &mut impl BufRead, path: &Path) -> Result<(), String> 
     input.read_line(&mut line).map_err(|e| e.to_string())?;
     let v: Value = serde_json::from_str(line.trim()).map_err(|_| "JSON invalide".to_string())?;
     let account = parse_fields(&v)?;
-    save_to(path, &account).map_err(|e| e.to_string())
+    save_to(path, &account).map_err(|e| format!("écriture du compte impossible ({e})"))
 }
 
 // ---------------------------------------------------------------------------
@@ -239,7 +292,7 @@ mod tests {
             assert_eq!(raw["plain"], json!(true));
             assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
         }
-        assert!(!dir.join("account-rs.json.tmp").exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "temp file left behind");
         // No loginAt: still loads.
         save_to(&file, &Account { login_at: None, ..sample() }).unwrap();
         assert_eq!(load_from(&file).unwrap().login_at, None);
@@ -251,7 +304,7 @@ mod tests {
         let dir = temp_dir("electron");
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("account.json");
-        fs::write(&file, r#"{"name":"Steve","uuid":"0123abcd","loginAt":1,"refreshToken":"djEw..."}"#).unwrap();
+        fs::write(&file, r#"{"name":"Steve","uuid":"0123456789abcdef0123456789abcdef","loginAt":1,"refreshToken":"djEw..."}"#).unwrap();
         assert!(load_from(&file).is_none());
         assert!(load_from(&dir.join("missing.json")).is_none());
         let _ = fs::remove_dir_all(&dir);
@@ -266,17 +319,87 @@ mod tests {
         let a = load_from(&file).unwrap();
         assert_eq!((a.name.as_str(), a.refresh_token.as_str(), a.login_at), ("Alex", "tok", Some(1_765_000_000_000)));
 
-        for bad in [
-            &b"not json\n"[..],
-            b"{\"name\":\"\",\"uuid\":\"ab\",\"refreshToken\":\"t\"}\n",
-            b"{\"name\":\"A\",\"uuid\":\"zz\",\"refreshToken\":\"t\"}\n",
-            b"{\"name\":\"A\",\"uuid\":\"ab\"}\n",
-            b"{\"name\":\"A\",\"uuid\":\"ab\",\"refreshToken\":\"t\",\"loginAt\":\"x\"}\n",
-            b"",
-        ] {
-            assert!(import_from(&mut &bad[..], &dir.join("bad.json")).is_err());
+        // Dashed uuid accepted.
+        let line = b"{\"name\":\"Alex\",\"uuid\":\"fedcba98-7654-3210-fedc-ba9876543210\",\"refreshToken\":\"tok\"}\n";
+        import_from(&mut &line[..], &file).unwrap();
+
+        const U: &str = "fedcba9876543210fedcba9876543210";
+        let cases: Vec<(String, &str)> = vec![
+            ("not json".into(), "JSON invalide"),
+            (format!(r#"{{"name":"","uuid":"{U}","refreshToken":"t"}}"#), "name manquant"),
+            (r#"{"name":"A","uuid":"zz","refreshToken":"t"}"#.into(), "uuid invalide"),
+            (r#"{"name":"A","uuid":"-","refreshToken":"t"}"#.into(), "uuid invalide"),
+            (r#"{"name":"A","uuid":"abcd","refreshToken":"t"}"#.into(), "uuid invalide"),
+            (format!(r#"{{"name":"A","uuid":"{U}"}}"#), "refreshToken manquant"),
+            (format!(r#"{{"name":"A","uuid":"{U}","refreshToken":"t","loginAt":"x"}}"#), "loginAt invalide"),
+            (String::new(), "JSON invalide"),
+        ];
+        for (bad, why) in cases {
+            assert_eq!(import_from(&mut bad.as_bytes(), &dir.join("bad.json")).unwrap_err(), why, "{bad}");
         }
         assert!(!dir.join("bad.json").exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_saves_never_corrupt() {
+        let dir = temp_dir("concurrent");
+        let file = dir.join("account-rs.json");
+        for round in 0..50 {
+            let threads: Vec<_> = (0..4)
+                .map(|i| {
+                    let file = file.clone();
+                    std::thread::spawn(move || {
+                        let a = Account { refresh_token: "x".repeat(1 + i * 300 + round), ..sample() };
+                        save_to(&file, &a)
+                    })
+                })
+                .collect();
+            for t in threads {
+                t.join().unwrap().unwrap();
+            }
+            assert!(load_from(&file).is_some(), "round {round}");
+        }
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "temp files left behind");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_failure_is_reported() {
+        let dir = temp_dir("savefail");
+        fs::create_dir_all(&dir).unwrap();
+        let not_a_dir = dir.join("file");
+        fs::write(&not_a_dir, "x").unwrap();
+        assert!(save_to(&not_a_dir.join("account-rs.json"), &sample()).is_err());
+        let line = br#"{"name":"A","uuid":"fedcba9876543210fedcba9876543210","refreshToken":"t"}"#;
+        assert!(import_from(&mut &line[..], &not_a_dir.join("a.json")).unwrap_err().starts_with("écriture du compte impossible"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_if_unchanged_respects_logout_and_newer_saves() {
+        let dir = temp_dir("unchanged");
+        let file = dir.join("account-rs.json");
+        let old = sample();
+        let fresh = Account { refresh_token: "NEW".into(), ..sample() };
+        // Logged out during the refresh: nothing written back.
+        assert!(!save_if_unchanged_to(&file, &old, &fresh).unwrap());
+        assert!(!file.exists());
+        // Normal case: replaced.
+        save_to(&file, &old).unwrap();
+        assert!(save_if_unchanged_to(&file, &old, &fresh).unwrap());
+        assert_eq!(load_from(&file).unwrap().refresh_token, "NEW");
+        // Someone saved a newer account meanwhile: kept.
+        let other = Account { refresh_token: "OTHER".into(), ..sample() };
+        assert!(save_if_unchanged_to(&file, &old, &other).unwrap());
+        assert_eq!(load_from(&file).unwrap().refresh_token, "NEW");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn debug_hides_tokens() {
+        let text = format!("{:?}", sample());
+        assert!(text.contains("Steve") && text.contains("<redacted>"));
+        assert!(!text.contains("secret") && !text.contains("not-saved"));
     }
 }

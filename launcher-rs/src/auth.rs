@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MS_OAUTH: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0";
@@ -15,6 +16,10 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 pub const CANCELLED: &str = "Connexion annulée.";
 const TIMED_OUT: &str = "Connexion trop longue, réessaie.";
+const NOT_LOGGED_IN: &str = "Connecte-toi avec ton compte Microsoft.";
+const MS_REFUSED: &str = "Connexion Microsoft refusée.";
+const MC_UNREACHABLE: &str = "Connexion aux serveurs Minecraft impossible.";
+const SAVE_FAILED: &str = "Impossible d'enregistrer le compte.";
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -23,16 +28,50 @@ const TIMED_OUT: &str = "Connexion trop longue, réessaie.";
 /// Opens the Microsoft login page in the browser, waits for the answer and saves the account.
 /// Blocking (run it on a thread); set `cancel` to stop waiting (the UI's "Annuler").
 pub fn login(client_id: &str, cancel: &AtomicBool) -> Result<Account> {
-    let ep = Endpoints::live();
+    let account = login_with(&Endpoints::live(), client_id, cancel, LOGIN_TIMEOUT, open_url)?;
+    account::save(&account).map_err(|_| SAVE_FAILED)?;
+    Ok(account)
+}
+
+/// Gets a fresh Minecraft token for the saved account (used every time the game starts).
+pub fn refresh(client_id: &str) -> Result<Account> {
+    let saved = account::load().ok_or(NOT_LOGGED_IN)?;
+    let account = refresh_with(&Endpoints::live(), client_id, &saved)?;
+    // Not written back if an admin logout happened during the refresh.
+    match account::save_if_unchanged(&saved, &account) {
+        Ok(true) => Ok(account),
+        Ok(false) => Err(NOT_LOGGED_IN.into()),
+        Err(_) => Err(SAVE_FAILED.into()),
+    }
+}
+
+/// Opens a web page in the default browser (Windows ShellExecute, Linux xdg-open). Only http(s) links,
+/// so a bad value can never run a local program.
+pub fn open_url(url: &str) -> std::io::Result<()> {
+    let lower = url.to_ascii_lowercase();
+    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not an http(s) URL"));
+    }
+    open_url_os(url)
+}
+
+/// The whole login without saving; `open` shows the page (the browser, or a fake one in tests).
+fn login_with(
+    ep: &Endpoints,
+    client_id: &str,
+    cancel: &AtomicBool,
+    timeout: Duration,
+    open: impl Fn(&str) -> std::io::Result<()>,
+) -> Result<Account> {
     let pkce = Pkce::new()?;
     let state = random_token(16)?;
     let server = Loopback::bind()?;
     let redirect_uri = server.redirect_uri();
-    let url = authorize_url(&ep, client_id, &redirect_uri, &pkce.challenge, &state);
-    if open_url(&url).is_err() {
+    let url = authorize_url(ep, client_id, &redirect_uri, &pkce.challenge, &state);
+    if open(&url).is_err() {
         return Err("Impossible d'ouvrir le navigateur pour la connexion Microsoft.".into());
     }
-    let code = server.wait_for_code(&state, cancel, LOGIN_TIMEOUT)?;
+    let code = server.wait_for_code(&state, cancel, timeout)?;
     let tokens = post_form(
         &format!("{}/token", ep.ms_oauth),
         &[
@@ -44,29 +83,12 @@ pub fn login(client_id: &str, cancel: &AtomicBool) -> Result<Account> {
             ("scope", SCOPE),
         ],
     )?;
-    let mut account = minecraft_login(&ep, ms_access_token(&tokens)?)?;
-    account.refresh_token = str_field(&tokens, "refresh_token").unwrap_or_default().to_string();
+    // Without a refresh token the account could never be loaded again (the JS refused to store it too).
+    let refresh_token = str_field(&tokens, "refresh_token").ok_or(MS_REFUSED)?.to_string();
+    let mut account = minecraft_login(ep, ms_access_token(&tokens)?)?;
+    account.refresh_token = refresh_token;
     account.login_at = Some(now_ms());
-    account::save(&account)?;
     Ok(account)
-}
-
-/// Gets a fresh Minecraft token for the saved account (used every time the game starts).
-pub fn refresh(client_id: &str) -> Result<Account> {
-    let saved = account::load().ok_or("Connecte-toi avec ton compte Microsoft.")?;
-    let account = refresh_with(&Endpoints::live(), client_id, &saved)?;
-    account::save(&account)?;
-    Ok(account)
-}
-
-/// Opens a web page in the default browser (Windows ShellExecute, Linux xdg-open). Only http(s) links,
-/// so a bad value can never run a local program.
-pub fn open_url(url: &str) -> std::io::Result<()> {
-    let lower = url.to_ascii_lowercase();
-    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not an http(s) URL"));
-    }
-    open_url_os(url)
 }
 
 // ---------------------------------------------------------------------------
@@ -113,7 +135,7 @@ fn refresh_with(ep: &Endpoints, client_id: &str, saved: &Account) -> Result<Acco
 }
 
 fn ms_access_token(tokens: &Value) -> Result<&str> {
-    Ok(str_field(tokens, "access_token").ok_or("Connexion Microsoft refusée.")?)
+    Ok(str_field(tokens, "access_token").ok_or(MS_REFUSED)?)
 }
 
 fn str_field<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -129,11 +151,11 @@ fn now_ms() -> u64 {
 // ---------------------------------------------------------------------------
 
 fn post_form(url: &str, data: &[(&str, &str)]) -> Result<Value> {
-    let mut res = api().post(url).send_form(data.iter().copied())?;
+    let mut res = api().post(url).send_form(data.iter().copied()).map_err(|_| "Connexion à Microsoft impossible.")?;
     let ok = res.status().is_success();
     let json: Value = res.body_mut().read_json().unwrap_or(Value::Null);
     if !ok {
-        let msg = str_field(&json, "error_description").unwrap_or("Connexion Microsoft refusée.");
+        let msg = str_field(&json, "error_description").unwrap_or(MS_REFUSED);
         return Err(msg.to_string().into());
     }
     Ok(json)
@@ -214,7 +236,8 @@ fn minecraft_login(ep: &Endpoints, ms_access_token: &str) -> Result<Account> {
             "RelyingParty": "rp://api.minecraftservices.com/",
             "TokenType": "JWT",
         }),
-    )?;
+    )
+    .map_err(|_| "Connexion à Xbox Live impossible.")?;
     if !xsts.ok {
         return Err(xsts_error(xsts.json.get("XErr").and_then(Value::as_u64)).into());
     }
@@ -224,13 +247,18 @@ fn minecraft_login(ep: &Endpoints, ms_access_token: &str) -> Result<Account> {
         _ => return Err("Autorisation Xbox refusée.".into()),
     };
 
-    let mc = post_json(&ep.mc_login, &json!({ "identityToken": format!("XBL3.0 x={user_hash};{xsts_token}") }))?;
+    let mc = post_json(&ep.mc_login, &json!({ "identityToken": format!("XBL3.0 x={user_hash};{xsts_token}") }))
+        .map_err(|_| MC_UNREACHABLE)?;
     if !mc.ok {
         return Err(minecraft_error(mc.status, &mc.json).into());
     }
     let access_token = str_field(&mc.json, "access_token").ok_or_else(|| minecraft_error(mc.status, &mc.json))?;
 
-    let mut res = api().get(&ep.mc_profile).header("Authorization", &format!("Bearer {access_token}")).call()?;
+    let mut res = api()
+        .get(&ep.mc_profile)
+        .header("Authorization", &format!("Bearer {access_token}"))
+        .call()
+        .map_err(|_| MC_UNREACHABLE)?;
     let status = res.status().as_u16();
     if status == 404 {
         return Err("Ce compte ne possède pas Minecraft Java Edition.".into());
@@ -403,8 +431,11 @@ impl Loopback {
     }
 
     /// Answers browser requests until the redirect with our state arrives; returns the authorization code.
+    /// Each connection is read on its own short thread: a browser's speculative socket that never sends
+    /// anything must not delay the real redirect, the cancel button or the timeout.
     fn wait_for_code(&self, state: &str, cancel: &AtomicBool, timeout: Duration) -> Result<String> {
         let deadline = Instant::now() + timeout;
+        let (tx, rx) = mpsc::channel::<Result<String>>();
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err(CANCELLED.into());
@@ -412,21 +443,30 @@ impl Loopback {
             if Instant::now() >= deadline {
                 return Err(TIMED_OUT.into());
             }
+            if let Ok(result) = rx.try_recv() {
+                return result;
+            }
             let mut idle = true;
             for l in &self.listeners {
                 match l.accept() {
                     Ok((stream, _)) => {
                         idle = false;
-                        if let Some(result) = handle_request(stream, state) {
-                            return result;
-                        }
+                        let (tx, state) = (tx.clone(), state.to_string());
+                        std::thread::spawn(move || {
+                            if let Some(result) = handle_request(stream, &state) {
+                                let _ = tx.send(result);
+                            }
+                        });
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
                     Err(_) => {}
                 }
             }
             if idle {
-                std::thread::sleep(Duration::from_millis(100));
+                // Also wakes up as soon as a handler thread has the answer.
+                if let Ok(result) = rx.recv_timeout(Duration::from_millis(100)) {
+                    return result;
+                }
             }
         }
     }
@@ -510,20 +550,29 @@ fn page(ok: bool, error: &str) -> String {
 
 #[cfg(windows)]
 fn open_url_os(url: &str) -> std::io::Result<()> {
+    use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
     use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
     let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
     let verb = wide("open");
     let file = wide(url);
     // SAFETY: the struct is zero-initialised as the API expects and the strings outlive the call.
+    // COM must be initialised on this thread first: some URL handlers are COM objects (MSDN, ShellExecuteEx).
     unsafe {
+        let com = CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32);
         let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
         info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
         info.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
         info.lpVerb = verb.as_ptr();
         info.lpFile = file.as_ptr();
         info.nShow = 1; // SW_SHOWNORMAL
-        if ShellExecuteExW(&mut info) == 0 {
-            return Err(std::io::Error::last_os_error());
+        let ok = ShellExecuteExW(&mut info) != 0;
+        let err = std::io::Error::last_os_error();
+        // S_OK or S_FALSE: this call owns one initialisation to undo (not when the thread was already MTA).
+        if com >= 0 {
+            CoUninitialize();
+        }
+        if !ok {
+            return Err(err);
         }
     }
     Ok(())
@@ -578,6 +627,13 @@ mod tests {
         assert_eq!(r.error.as_deref(), Some("access_denied"));
         assert_eq!(r.error_description.as_deref(), Some("The user has denied access."));
         assert_eq!(r.code, None);
+
+        // Repeated parameter: the last one wins (state cannot be smuggled by an earlier copy).
+        let r = parse_redirect("GET /?code=a&state=evil&state=good&code=b HTTP/1.1").unwrap();
+        assert_eq!((r.code.as_deref(), r.state.as_deref()), (Some("b"), Some("good")));
+        // Error redirect without state: parsed, then refused by the state check.
+        let r = parse_redirect("GET /?error=server_error HTTP/1.1").unwrap();
+        assert_eq!((r.error.as_deref(), r.state), (Some("server_error"), None));
 
         assert_eq!(parse_redirect("GET /favicon.ico HTTP/1.1"), None);
         assert_eq!(parse_redirect("GET / HTTP/1.1"), None);
@@ -640,6 +696,50 @@ mod tests {
         let err = server.wait_for_code("s2", &cancel, Duration::from_secs(10)).unwrap_err();
         assert_eq!(err.to_string(), "Refusé <b>");
         assert!(browser.join().unwrap().contains("Refusé &lt;b&gt;"));
+    }
+
+    #[test]
+    fn loopback_error_without_state_is_refused() {
+        let server = Loopback::bind().unwrap();
+        let port = server.port;
+        let browser = std::thread::spawn(move || {
+            let a = browser_hit(port, "/?error=server_error");
+            let b = browser_hit(port, "/?code=c&state=s");
+            (a, b)
+        });
+        let cancel = AtomicBool::new(false);
+        assert_eq!(server.wait_for_code("s", &cancel, Duration::from_secs(10)).unwrap(), "c");
+        assert!(browser.join().unwrap().0.starts_with("HTTP/1.1 400"));
+    }
+
+    #[test]
+    fn idle_socket_does_not_block_the_redirect_or_cancel() {
+        let server = Loopback::bind().unwrap();
+        let port = server.port;
+        // Speculative sockets that never send anything.
+        let idle: Vec<TcpStream> = (0..3).map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap()).collect();
+        let browser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            browser_hit(port, "/?code=c&state=s")
+        });
+        let cancel = AtomicBool::new(false);
+        let start = Instant::now();
+        assert_eq!(server.wait_for_code("s", &cancel, Duration::from_secs(10)).unwrap(), "c");
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+        browser.join().unwrap();
+
+        let server = Loopback::bind().unwrap();
+        let _idle2 = TcpStream::connect(("127.0.0.1", server.port)).unwrap();
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let c2 = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            c2.store(true, Ordering::Relaxed);
+        });
+        let start = Instant::now();
+        assert_eq!(server.wait_for_code("s", &cancel, Duration::from_secs(10)).unwrap_err().to_string(), CANCELLED);
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+        drop(idle);
     }
 
     #[test]
@@ -780,6 +880,87 @@ mod tests {
         });
         let e = refresh_with(&fake_endpoints(&base), "cid", &saved).unwrap_err();
         assert!(e.to_string().contains("compte enfant"));
+    }
+
+    /// The value of `key` in a URL's query string (test helper).
+    fn query_param(url: &str, key: &str) -> String {
+        let query = url.split_once('?').unwrap().1;
+        query
+            .split('&')
+            .find_map(|p| p.split_once('=').filter(|(k, _)| *k == key).map(|(_, v)| percent_decode(v)))
+            .unwrap()
+    }
+
+    /// Plays the browser for login_with: Microsoft redirects to our loopback with a code.
+    fn fake_browser(url: &str) -> std::io::Result<()> {
+        let redirect = query_param(url, "redirect_uri");
+        let state = query_param(url, "state");
+        let port: u16 = redirect.rsplit(':').next().unwrap().parse().unwrap();
+        std::thread::spawn(move || browser_hit(port, &format!("/?code=THECODE&state={state}")));
+        Ok(())
+    }
+
+    #[test]
+    fn login_chain_against_fake_server() {
+        if no_proxy() {
+            return;
+        }
+        let (base, server) = fake_server(|path, _| match path {
+            "/oauth/token" => (200, r#"{"access_token":"MS","refresh_token":"RT1"}"#.into()),
+            "/xbl" => (200, r#"{"Token":"XBL"}"#.into()),
+            "/xsts" => (200, r#"{"Token":"XSTS","DisplayClaims":{"xui":[{"uhs":"HASH"}]}}"#.into()),
+            "/mc" => (200, r#"{"access_token":"MCTOKEN"}"#.into()),
+            "/profile" => (200, r#"{"id":"abcdef0123456789abcdef0123456789","name":"Steve"}"#.into()),
+            _ => (404, "{}".into()),
+        });
+        let cancel = AtomicBool::new(false);
+        let a = login_with(&fake_endpoints(&base), "cid", &cancel, Duration::from_secs(10), fake_browser).unwrap();
+        assert_eq!((a.name.as_str(), a.access_token.as_str(), a.refresh_token.as_str()), ("Steve", "MCTOKEN", "RT1"));
+        assert!(a.login_at.is_some_and(|t| t > 1_700_000_000_000));
+        let seen = server.join().unwrap();
+        let body = &seen[0].1;
+        assert!(body.contains("grant_type=authorization_code") && body.contains("code=THECODE"), "{body}");
+        assert!(body.contains("code_verifier=") && body.contains("redirect_uri=http%3A%2F%2Flocalhost%3A"), "{body}");
+    }
+
+    #[test]
+    fn login_without_refresh_token_fails() {
+        if no_proxy() {
+            return;
+        }
+        let (base, _server) = fake_server(|path, _| match path {
+            "/oauth/token" => (200, r#"{"access_token":"MS"}"#.into()),
+            _ => (500, "{}".into()),
+        });
+        let cancel = AtomicBool::new(false);
+        let e = login_with(&fake_endpoints(&base), "cid", &cancel, Duration::from_secs(10), fake_browser).unwrap_err();
+        assert_eq!(e.to_string(), MS_REFUSED);
+        assert!(login_with(&fake_endpoints(&base), "cid", &cancel, Duration::from_secs(10), |_| Err(std::io::ErrorKind::NotFound.into()))
+            .unwrap_err()
+            .to_string()
+            .contains("navigateur"));
+    }
+
+    #[test]
+    fn non_json_bodies_and_unreachable_servers() {
+        if no_proxy() {
+            return;
+        }
+        let (base, _server) = fake_server(|_, _| (502, format!("<html>{}</html>", "x".repeat(300))));
+        let r = post_json(&format!("{base}/xbl"), &json!({})).unwrap();
+        assert_eq!((r.ok, r.status), (false, 502));
+        let msg = r.json["errorMessage"].as_str().unwrap();
+        assert!(msg.starts_with("<html>xx") && msg.chars().count() == 200);
+        let e = post_form(&format!("{base}/oauth/token"), &[("a", "b")]).unwrap_err();
+        assert_eq!(e.to_string(), MS_REFUSED);
+
+        // Nothing listening: French messages, not the raw io error.
+        let dead = {
+            let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            format!("http://127.0.0.1:{}", l.local_addr().unwrap().port())
+        };
+        assert_eq!(post_form(&format!("{dead}/token"), &[]).unwrap_err().to_string(), "Connexion à Microsoft impossible.");
+        assert_eq!(minecraft_login(&fake_endpoints(&dead), "MS").unwrap_err().to_string(), "Connexion à Xbox Live impossible.");
     }
 
     /// Real Microsoft login in the browser (Mojang/Microsoft hosts are blocked on CI machines).
