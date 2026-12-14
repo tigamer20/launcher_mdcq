@@ -34,6 +34,38 @@ fn lenient_vec<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<V
     })
 }
 
+/// A list of strings: other entries are skipped, a lone string counts as a one-element list, anything else
+/// (missing, null, a number...) is empty.
+fn lenient_strings<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::Array(items) => items.into_iter().filter_map(|v| if let Value::String(s) = v { Some(s) } else { None }).collect(),
+        Value::String(s) => vec![s],
+        _ => Vec::new(),
+    })
+}
+
+/// The server's `files`: every entry is kept so that a malformed one makes `sync::sync` fail (as the JS did at
+/// sync time) instead of making the whole server manifest unreadable. Each field falls back to its default, and
+/// an entry that isn't an object becomes a ServerFile with an empty path, which sync refuses. Not a list: empty.
+fn lenient_server_files<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<ServerFile>, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::Array(items) => items.into_iter().map(|v| serde_json::from_value(v).unwrap_or_default()).collect(),
+        _ => Vec::new(),
+    })
+}
+
+/// modpack.js `manifest.syncDirs || ['mods']`: missing or falsy (null, false, 0, "") -> None (["mods"]); a list ->
+/// its strings; any other truthy value -> no folder at all (the JS deleted nothing for e.g. a lone string).
+fn modpack_sync_dirs<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::Array(items) => Some(items.into_iter().filter_map(|v| if let Value::String(s) = v { Some(s) } else { None }).collect()),
+        Value::Null | Value::Bool(false) => None,
+        Value::String(s) if s.is_empty() => None,
+        Value::Number(n) if n.as_f64() == Some(0.0) => None,
+        _ => Some(Vec::new()),
+    })
+}
+
 /// JS truthiness for flags written by hand in pack.json (`Boolean(pack.modpackHidden)`).
 fn truthy<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     Ok(match Value::deserialize(d)? {
@@ -85,9 +117,11 @@ pub struct ServerManifest {
     #[serde(deserialize_with = "truthy")]
     pub modpack_hidden: bool,
     /// Folders (inside the game folder) where files the server removed are deleted, e.g. "resourcepacks".
-    #[serde(deserialize_with = "lenient")]
+    /// Entries that aren't strings are skipped.
+    #[serde(deserialize_with = "lenient_strings")]
     pub sync_dirs: Vec<String>,
-    /// Everything in the admin website's files/ folder.
+    /// Everything in the admin website's files/ folder (see lenient_server_files).
+    #[serde(deserialize_with = "lenient_server_files")]
     pub files: Vec<ServerFile>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -229,15 +263,19 @@ pub struct ServerModpack {
 }
 
 /// One file of the admin website's files/ folder, served at `<serverUrl>/files/<path>`.
+/// Fields of the wrong type fall back to their default; an empty path is refused by `sync::sync`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ServerFile {
+    #[serde(deserialize_with = "lenient")]
     pub path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub size: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "lenient_string", skip_serializing_if = "Option::is_none")]
     pub sha1: Option<String>,
-    /// false: in keepPlayerChanges, only downloaded when the player doesn't have it yet.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// false: in keepPlayerChanges, only downloaded when the player doesn't have it yet (`overwrite === false`,
+    /// so any non-bool counts as "overwrite").
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub overwrite: Option<bool>,
 }
 
@@ -268,11 +306,12 @@ pub struct ModpackManifest {
     /// All the small files (configs, scripts...) in one zip.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bundle: Option<Bundle>,
-    /// None means ["mods"] (modpack.js: `manifest.syncDirs || ['mods']`).
-    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    /// None means ["mods"] (modpack.js: `manifest.syncDirs || ['mods']`; see modpack_sync_dirs).
+    #[serde(deserialize_with = "modpack_sync_dirs", skip_serializing_if = "Option::is_none")]
     pub sync_dirs: Option<Vec<String>>,
-    /// Files/folders of the bundle the player may change: only written when missing.
-    #[serde(deserialize_with = "lenient")]
+    /// Files/folders of the bundle the player may change: only written when missing. Entries that aren't
+    /// strings are skipped (the others are still protected), and a lone string counts as one pattern.
+    #[serde(deserialize_with = "lenient_strings")]
     pub keep_player_changes: Vec<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -359,6 +398,41 @@ mod tests {
         assert_eq!(m.sync_dirs.as_deref(), Some(&["mods".to_string()][..]));
         let none: ModpackManifest = serde_json::from_str(r#"{ "files": [] }"#).unwrap();
         assert!(none.sync_dirs.is_none() && none.bundle.is_none());
+    }
+
+    #[test]
+    fn server_files_never_break_the_manifest() {
+        let p: ServerManifest = serde_json::from_str(
+            r#"{ "season": "Saison 5", "syncDirs": ["resourcepacks", 5],
+                 "files": [{ "path": "a.zip", "size": "3", "overwrite": "no" }, { "size": 1.5 }, 42, { "path": "b", "sha1": 7, "overwrite": false }] }"#,
+        )
+        .unwrap();
+        assert_eq!(p.season_name(), "Saison 5");
+        assert_eq!(p.sync_dirs, vec!["resourcepacks".to_string()]);
+        assert_eq!(p.files.len(), 4); // kept, so sync refuses the bad ones instead of skipping them
+        assert_eq!((p.files[0].path.as_str(), p.files[0].size, p.files[0].overwrite), ("a.zip", None, None));
+        assert_eq!(p.files[1].path, "");
+        assert_eq!(p.files[2].path, "");
+        assert_eq!((p.files[3].sha1.as_deref(), p.files[3].overwrite), (Some("7"), Some(false)));
+        let p: ServerManifest = serde_json::from_str(r#"{ "files": null, "syncDirs": "resourcepacks" }"#).unwrap();
+        assert!(p.files.is_empty());
+        assert_eq!(p.sync_dirs, vec!["resourcepacks".to_string()]);
+    }
+
+    #[test]
+    fn modpack_lists_are_loose_but_safe() {
+        let m: ModpackManifest = serde_json::from_str(r#"{ "keepPlayerChanges": ["options.txt", 5, "servers.dat"], "syncDirs": ["mods", null] }"#).unwrap();
+        assert_eq!(m.keep_player_changes, vec!["options.txt".to_string(), "servers.dat".to_string()]);
+        assert_eq!(m.sync_dirs, Some(vec!["mods".to_string()]));
+        let m: ModpackManifest = serde_json::from_str(r#"{ "keepPlayerChanges": "options.txt", "syncDirs": "resourcepacks" }"#).unwrap();
+        assert_eq!(m.keep_player_changes, vec!["options.txt".to_string()]);
+        assert_eq!(m.sync_dirs, Some(Vec::new())); // truthy non-list: the JS deleted nothing
+        for falsy in ["null", "false", "0", "\"\""] {
+            let m: ModpackManifest = serde_json::from_str(&format!(r#"{{ "syncDirs": {falsy} }}"#)).unwrap();
+            assert_eq!(m.sync_dirs, None, "{falsy}");
+        }
+        let m: ModpackManifest = serde_json::from_str(r#"{ "syncDirs": 3 }"#).unwrap();
+        assert_eq!(m.sync_dirs, Some(Vec::new()));
     }
 
     #[test]

@@ -110,12 +110,38 @@ fn relative_slash(base: &Path, full: &Path) -> String {
     rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
 }
 
+/// Keeps the progress sent to the UI in order. download_all reports from up to 8 threads, so a thread can report
+/// an older (done, files_done) after another one reported a newer one; those stale reports are dropped so the bar
+/// and the "x/y fichiers" line never go backwards (the JS, single-threaded, never had that). Callers hold the
+/// mutex around this and the on_status call, so what passes reaches the UI in the same order.
+#[derive(Default)]
+pub(crate) struct InOrder {
+    done: u64,
+    files_done: usize,
+}
+
+impl InOrder {
+    /// false when this report is behind the last one sent.
+    pub(crate) fn accept(&mut self, done: u64, files_done: usize) -> bool {
+        if done < self.done || files_done < self.files_done {
+            return false;
+        }
+        self.done = done;
+        self.files_done = files_done;
+        true
+    }
+}
+
 /// Downloads with the French progress line of the install panel.
 fn download_with_status(tasks: &[Task], step: Step, text: &str, on_status: OnStatus) -> Result<usize> {
-    let tracker = Mutex::new(Tracker::new());
+    let tracker = Mutex::new((Tracker::new(), InOrder::default()));
     download::download_all(tasks, &|done, total, files_done, files_total| {
-        let p = tracker.lock().unwrap_or_else(|e| e.into_inner()).update(done, total, files_done, files_total);
-        on_status(Status::download(step, text, &p));
+        let mut guard = tracker.lock().unwrap_or_else(|e| e.into_inner());
+        let (tracker, order) = &mut *guard;
+        if order.accept(done, files_done) {
+            let p = tracker.update(done, total, files_done, files_total);
+            on_status(Status::download(step, text, &p)); // still under the lock: in order
+        }
     })
 }
 
@@ -136,11 +162,13 @@ fn apply_bundle(temp: &Path, game_dir: &Path, keep_player_changes: &[String]) ->
 }
 
 /// Removes the files of `sync_dirs` the modpack no longer has. Returns how many were removed.
-fn remove_extra_files(game_dir: &Path, sync_dirs: &[String], expected: &HashSet<&str>) -> Result<usize> {
+/// `expected` holds resolved paths (join_inside), so "mods\a.jar" and "mods/./a.jar" match the file that was
+/// downloaded for them.
+fn remove_extra_files(game_dir: &Path, sync_dirs: &[String], expected: &HashSet<PathBuf>) -> Result<usize> {
     let mut removed = 0;
     for dir in sync_dirs {
         for full in list_files(&safe_join(game_dir, dir)?)? {
-            if !expected.contains(relative_slash(game_dir, &full).as_str()) {
+            if !expected.contains(&full) {
                 fs::remove_file(&full)?;
                 removed += 1;
             }
@@ -167,12 +195,22 @@ pub fn sync_modpack(game_dir: &Path, manifest: &ModpackManifest, on_status: OnSt
     let previous = installed_state(game_dir);
     let bundle = manifest.bundle.as_ref();
     if let Some(bundle) = bundle {
-        let changed = previous.as_ref().and_then(|p| p.bundle_sha1.as_deref()) != bundle.sha1.as_deref();
+        // `previous?.bundleSha1 !== bundle.sha1`. The JS stores `bundle?.sha1 || null`, so a bundle without a sha1
+        // (undefined) never equals what was stored (null): it is re-applied on every run, which is also the only
+        // safe choice since nothing tells whether it changed. Without a state file (undefined) only a bundle with
+        // a sha1 counts as changed.
+        let changed = match &previous {
+            Some(p) => bundle.sha1.is_none() || p.bundle_sha1 != bundle.sha1,
+            None => bundle.sha1.is_some(),
+        };
+        // `||` short-circuits: the files (and their paths) are only checked when the sha1 is unchanged.
         let mut missing = false;
-        for f in &bundle.files {
-            if !safe_join(game_dir, f)?.exists() {
-                missing = true;
-                break;
+        if !changed {
+            for f in &bundle.files {
+                if !safe_join(game_dir, f)?.exists() {
+                    missing = true;
+                    break;
+                }
             }
         }
         if changed || missing {
@@ -192,9 +230,11 @@ pub fn sync_modpack(game_dir: &Path, manifest: &ModpackManifest, on_status: OnSt
     }
 
     // 3. Remove mods the server no longer uses (only in syncDirs, e.g. "mods").
-    let mut expected: HashSet<&str> = manifest.files.iter().map(|f| f.path.as_str()).collect();
+    // Resolved like the destinations, so a path written "mods\a.jar" isn't deleted right after its download.
+    // A bundle path that can't be resolved names no file, so it protects nothing.
+    let mut expected: HashSet<PathBuf> = manifest.files.iter().filter_map(|f| join_inside(game_dir, &f.path)).collect();
     if let Some(bundle) = bundle {
-        expected.extend(bundle.files.iter().map(String::as_str));
+        expected.extend(bundle.files.iter().filter_map(|f| join_inside(game_dir, f)));
     }
     let default_dirs = ["mods".to_string()];
     let sync_dirs = manifest.sync_dirs.as_deref().unwrap_or(&default_dirs);
@@ -206,7 +246,7 @@ pub fn sync_modpack(game_dir: &Path, manifest: &ModpackManifest, on_status: OnSt
             version: manifest.version.clone(),
             minecraft: manifest.minecraft.clone(),
             neoforge: manifest.neoforge.clone(),
-            bundle_sha1: bundle.and_then(|b| b.sha1.clone()),
+            bundle_sha1: bundle.and_then(|b| b.sha1.clone()).filter(|s| !s.is_empty()), // `bundle?.sha1 || null`
         },
     )
 }
@@ -300,6 +340,22 @@ pub(crate) mod tests {
     use crate::pack::{Bundle, ModpackFile};
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    static CONTROL: Mutex<()> = Mutex::new(());
+
+    /// Tests that download take this: it serializes them (control:: is global, so a test that pauses or cancels
+    /// would otherwise disturb the others) and starts a fresh installation (control::begin), ended on drop.
+    pub(crate) fn control_guard() -> impl Drop {
+        struct Guard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                crate::control::end();
+            }
+        }
+        let guard = CONTROL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::control::begin();
+        Guard(guard)
+    }
 
     pub(crate) fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("atm-test-{name}-{}", std::process::id()));
@@ -446,7 +502,7 @@ pub(crate) mod tests {
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             fs::write(p, b"x").unwrap();
         }
-        let expected: HashSet<&str> = ["mods/keep.jar", "mods/sub/keep2.jar"].into_iter().collect();
+        let expected: HashSet<PathBuf> = ["mods/keep.jar", "mods\\sub\\keep2.jar"].into_iter().filter_map(|p| join_inside(&dir, p)).collect();
         let removed = remove_extra_files(&dir, &["mods".to_string(), "missing".to_string()], &expected).unwrap();
         assert_eq!(removed, 2);
         assert!(dir.join("mods/keep.jar").exists());
@@ -480,6 +536,7 @@ pub(crate) mod tests {
 
     #[test]
     fn sync_modpack_with_fake_server() {
+        let _control = control_guard();
         let dir = temp_dir("modpack");
         let jar = b"mod bytes".to_vec();
         let zip = stored_zip(&[("config/a.toml", b"a=1"), ("options.txt", b"server default")]);
@@ -528,6 +585,103 @@ pub(crate) mod tests {
         fs::remove_file(dir.join("config/a.toml")).unwrap();
         sync_modpack(&dir, &manifest, &|_| {}).unwrap();
         assert_eq!(fs::read(dir.join("config/a.toml")).unwrap(), b"a=1");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn in_order_drops_stale_reports() {
+        let mut o = InOrder::default();
+        assert!(o.accept(10, 0));
+        assert!(!o.accept(5, 1)); // older bytes
+        assert!(o.accept(20, 0));
+        assert!(o.accept(20, 1));
+        assert!(!o.accept(30, 0)); // older file count
+    }
+
+    #[test]
+    fn bundle_keeps_player_folders_and_backslash_paths_stay() {
+        let _control = control_guard();
+        let dir = temp_dir("modpack-keep");
+        let jar = b"jar".to_vec();
+        let zip = stored_zip(&[("config/jei/a.ini", b"server"), ("config/jei/new.ini", b"new"), ("config/b.toml", b"b")]);
+        let base = fake_server(vec![("/a.jar".into(), jar.clone()), ("/bundle.zip".into(), zip.clone())]);
+        fs::create_dir_all(dir.join("config/jei")).unwrap();
+        fs::write(dir.join("config/jei/a.ini"), b"mine").unwrap();
+        let manifest = ModpackManifest {
+            files: vec![ModpackFile { path: "mods\\a.jar".into(), url: format!("{base}/a.jar"), sha1: Some(sha1_hex(&jar)), size: Some(3) }],
+            bundle: Some(Bundle { url: format!("{base}/bundle.zip"), sha1: None, size: None, files: vec!["config/b.toml".into()] }),
+            keep_player_changes: vec!["config/jei".into()],
+            ..Default::default()
+        };
+        sync_modpack(&dir, &manifest, &|_| {}).unwrap();
+        // a folder pattern protects what the player has, and still installs what they don't have
+        assert_eq!(fs::read(dir.join("config/jei/a.ini")).unwrap(), b"mine");
+        assert_eq!(fs::read(dir.join("config/jei/new.ini")).unwrap(), b"new");
+        // "mods\a.jar" went to mods/a.jar and step 3 didn't delete it
+        assert_eq!(fs::read(dir.join("mods/a.jar")).unwrap(), jar);
+        // no sha1: stored as null, and the bundle is re-applied on every run (like the JS)
+        assert_eq!(installed_state(&dir).unwrap().bundle_sha1, None);
+        fs::write(dir.join("config/b.toml"), b"edited").unwrap();
+        sync_modpack(&dir, &manifest, &|_| {}).unwrap();
+        assert_eq!(fs::read(dir.join("config/b.toml")).unwrap(), b"b");
+        assert_eq!(fs::read(dir.join("mods/a.jar")).unwrap(), jar);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bad_bundle_path_only_matters_when_the_bundle_is_unchanged() {
+        let _control = control_guard();
+        let dir = temp_dir("modpack-badpath");
+        fs::create_dir_all(dir.join(".launcher")).unwrap();
+        let state = InstalledState { bundle_sha1: Some("old".into()), ..Default::default() };
+        write_state(&dir, &state).unwrap();
+        let zip = stored_zip(&[("config/b.toml", b"b")]);
+        let base = fake_server(vec![("/bundle.zip".into(), zip.clone())]);
+        let manifest = ModpackManifest {
+            bundle: Some(Bundle {
+                url: format!("{base}/bundle.zip"),
+                sha1: Some(sha1_hex(&zip)),
+                size: None,
+                files: vec!["../outside".into(), "config/b.toml".into()],
+            }),
+            ..Default::default()
+        };
+        // the sha1 changed: the files aren't looked at, so the bad path doesn't stop the install
+        sync_modpack(&dir, &manifest, &|_| {}).unwrap();
+        assert_eq!(fs::read(dir.join("config/b.toml")).unwrap(), b"b");
+        // unchanged: the files are checked, and the bad path is refused (as in the JS)
+        let err = sync_modpack(&dir, &manifest, &|_| {}).unwrap_err().to_string();
+        assert_eq!(err, "Chemin refusé dans le modpack: ../outside");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sync_modpack_pause_and_cancel() {
+        let _control = control_guard();
+        let dir = temp_dir("modpack-control");
+        let jar = b"jar".to_vec();
+        let base = fake_server(vec![("/a.jar".into(), jar.clone())]);
+        let manifest = ModpackManifest {
+            files: vec![ModpackFile { path: "mods/a.jar".into(), url: format!("{base}/a.jar"), sha1: Some(sha1_hex(&jar)), size: Some(3) }],
+            ..Default::default()
+        };
+        // cancelled: nothing downloaded and the state isn't written (still INSTALLER)
+        crate::control::cancel();
+        assert!(sync_modpack(&dir, &manifest, &|_| {}).is_err());
+        assert!(!dir.join("mods/a.jar").exists());
+        assert_eq!(installed_state(&dir), None);
+        // paused: waits until resumed, then finishes
+        crate::control::begin();
+        crate::control::pause();
+        let resumer = std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            crate::control::resume();
+        });
+        let start = std::time::Instant::now();
+        sync_modpack(&dir, &manifest, &|_| {}).unwrap();
+        assert!(start.elapsed() >= std::time::Duration::from_millis(150));
+        resumer.join().unwrap();
+        assert_eq!(fs::read(dir.join("mods/a.jar")).unwrap(), jar);
         let _ = fs::remove_dir_all(&dir);
     }
 }

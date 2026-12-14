@@ -3,10 +3,11 @@
 use crate::download::{self, Task};
 use crate::events::{OnStatus, Status, Step};
 use crate::http::{self, Result};
-use crate::modpack::{join_inside, list_files};
+use crate::modpack::{join_inside, list_files, InOrder};
 use crate::pack::ServerManifest;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 /// "https://x.onrender.com" -> "https://x.onrender.com/"
 fn base_url(server_url: &str) -> String {
@@ -59,10 +60,14 @@ pub fn sync(root: &Path, server_url: &str, manifest: &ServerManifest, on_status:
     }
 
     on_status(Status::new(Step::Files, "Vérification des fichiers du serveur..."));
-    download::download_all(&tasks, &|done, total, _, _| {
-        let mut s = Status::new(Step::Files, "Mise à jour des fichiers...");
-        s.progress = if total > 0 { Some((done as f64 / total as f64).min(1.0) as f32) } else { None };
-        on_status(s);
+    let order = Mutex::new(InOrder::default()); // reports come from several threads: keep them in order
+    download::download_all(&tasks, &|done, total, files_done, _| {
+        let mut order = order.lock().unwrap_or_else(|e| e.into_inner());
+        if order.accept(done, files_done) {
+            let mut s = Status::new(Step::Files, "Mise à jour des fichiers...");
+            s.progress = if total > 0 { Some((done as f64 / total as f64).min(1.0) as f32) } else { None };
+            on_status(s);
+        }
     })?;
 
     for dir in &manifest.sync_dirs {
@@ -78,7 +83,7 @@ pub fn sync(root: &Path, server_url: &str, manifest: &ServerManifest, on_status:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::modpack::tests::{fake_server, sha1_hex, temp_dir};
+    use crate::modpack::tests::{control_guard, fake_server, sha1_hex, temp_dir};
     use crate::pack::ServerFile;
     use std::fs;
 
@@ -96,6 +101,7 @@ mod tests {
 
     #[test]
     fn sync_with_fake_server() {
+        let _control = control_guard();
         let dir = temp_dir("sync");
         let pack = b"pack".to_vec();
         let opts = b"server options".to_vec();
@@ -124,6 +130,26 @@ mod tests {
         fs::remove_file(dir.join("options.txt")).unwrap();
         sync(&dir, &base, &manifest, &|_| {}).unwrap();
         assert_eq!(fs::read(dir.join("options.txt")).unwrap(), opts);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sync_refuses_malformed_entries_and_stops_when_cancelled() {
+        let _control = control_guard();
+        let dir = temp_dir("sync-bad");
+        // an entry without a path (kept by the lenient parsing) fails at sync time, like the JS
+        let manifest: ServerManifest = serde_json::from_str(r#"{ "files": [42] }"#).unwrap();
+        assert_eq!(sync(&dir, "http://127.0.0.1:9", &manifest, &|_| {}).unwrap_err().to_string(), "Chemin refusé: ");
+
+        let data = b"x".to_vec();
+        let base = fake_server(vec![("/files/a.txt".into(), data.clone())]);
+        let manifest = ServerManifest {
+            files: vec![ServerFile { path: "a.txt".into(), size: Some(1), sha1: Some(sha1_hex(&data)), overwrite: None }],
+            ..Default::default()
+        };
+        crate::control::cancel();
+        assert!(sync(&dir, &base, &manifest, &|_| {}).is_err());
+        assert!(!dir.join("a.txt").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }
