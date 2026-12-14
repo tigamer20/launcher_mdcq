@@ -8,7 +8,7 @@
 //! start of the text, so they are prefix checks.
 use serde::Serialize;
 use std::io::Read;
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -87,9 +87,10 @@ fn is_line_terminator(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
 }
 
-/// JS String.prototype.trim(): whitespace and line terminators (plus the BOM, which Rust doesn't trim).
+/// JS String.prototype.trim(): whitespace and line terminators. Rust's whitespace has U+0085 (NEL) that JS keeps,
+/// and lacks the BOM that JS trims.
 fn js_trim(s: &str) -> &str {
-    s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+    s.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
 }
 
 /// `.slice(0, 120)` counts UTF-16 units; a character that would be cut in half is left out.
@@ -130,10 +131,11 @@ pub fn parse(message: &str, name: &str) -> Option<Found> {
     if NOT_DEATH.iter().any(|p| rest.starts_with(p)) || !DEATH.iter().any(|p| rest.starts_with(p)) {
         return None;
     }
-    // "was slain by Zombie using [Sword]" -> "was slain by Zombie"
+    // "was slain by Zombie using [Sword]" -> "was slain by Zombie". Like the regex, the leftmost occurrence
+    // with no line terminator after it (`.*$`), not only the first occurrence of each word.
     let cut = WEAPON
         .iter()
-        .filter_map(|w| rest.find(w))
+        .flat_map(|w| rest.match_indices(w).map(|(at, _)| at))
         .filter(|&at| !rest[at..].chars().any(is_line_terminator))
         .min()
         .unwrap_or(rest.len());
@@ -258,10 +260,29 @@ enum Msg {
     Exit,
 }
 
+/// Chunks waiting for the worker. A full queue makes `data()` wait (the game's pipe then fills up): with
+/// 64 kB reads, at most about 1 MB is held, like the JS buffer.
+const QUEUE_CHUNKS: usize = 16;
+
+/// Feeds a `Watcher` from another thread (e.g. the thread reading the game's stdout), while the thread that
+/// waits for the game calls `Watcher::exit()`. Data sent after the exit is ignored.
+#[derive(Clone)]
+pub struct Feeder {
+    tx: SyncSender<Msg>,
+}
+
+impl Feeder {
+    /// A chunk of the game's output.
+    pub fn data(&self, chunk: &[u8]) {
+        let _ = self.tx.send(Msg::Data(chunk.to_vec()));
+    }
+}
+
 /// Follows a running game, fed with its output. Use `watch()` for a reader, or `Watcher` when the output is
-/// already read elsewhere (e.g. also written to a log): call `data()` with each chunk and `exit()` at the end.
+/// already read elsewhere (e.g. also written to a log): call `data()` (or a `feeder()`) with each chunk and
+/// `exit()` when the game process ends.
 pub struct Watcher {
-    tx: Sender<Msg>,
+    tx: SyncSender<Msg>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -273,7 +294,7 @@ impl Watcher {
     }
 
     pub fn start_with(name: &str, server_host: Option<&str>, send: SendFn, keep_alive: Option<KeepAliveFn>, timing: Timing) -> Self {
-        let (tx, rx) = mpsc::channel::<Msg>();
+        let (tx, rx) = mpsc::sync_channel::<Msg>(QUEUE_CHUNKS);
         let mut reader = LineReader::new(name, server_host);
         let send = std::sync::Arc::new(send);
         let keep_alive = keep_alive.map(std::sync::Arc::new);
@@ -312,18 +333,19 @@ impl Watcher {
                             flush(&mut queue);
                             return;
                         }
-                        Err(RecvTimeoutError::Timeout) => {
-                            let now = Instant::now();
-                            if flush_at.is_some_and(|f| f <= now) {
-                                flush_at = None;
-                                flush(&mut queue);
-                            }
-                            if alive_at <= now {
-                                alive_at = now + timing.keep_alive_every;
-                                if let Some(k) = keep_alive.clone() {
-                                    let _ = std::thread::Builder::new().name("gamestats-alive".into()).spawn(move || k());
-                                }
-                            }
+                        Err(RecvTimeoutError::Timeout) => {}
+                    }
+                    // Checked after every message too, like setTimeout/setInterval: a game that writes all the
+                    // time can't hold the report or the keep-alive back.
+                    let now = Instant::now();
+                    if flush_at.is_some_and(|f| f <= now) {
+                        flush_at = None;
+                        flush(&mut queue);
+                    }
+                    if alive_at <= now {
+                        alive_at = now + timing.keep_alive_every;
+                        if let Some(k) = keep_alive.clone() {
+                            let _ = std::thread::Builder::new().name("gamestats-alive".into()).spawn(move || k());
                         }
                     }
                 }
@@ -337,6 +359,11 @@ impl Watcher {
         let _ = self.tx.send(Msg::Data(chunk.to_vec()));
     }
 
+    /// A handle to feed the output from another thread.
+    pub fn feeder(&self) -> Feeder {
+        Feeder { tx: self.tx.clone() }
+    }
+
     /// The game closed: sends what is left and stops. Returns when the report has been handed to `send`.
     pub fn exit(mut self) {
         let _ = self.tx.send(Msg::Exit);
@@ -346,7 +373,10 @@ impl Watcher {
     }
 }
 
-/// Reads the game's stdout on a thread until it closes (the game exited), like gamestats.watch(child, ...).
+/// Reads the game's stdout on a thread until it closes, then ends the watch.
+/// Unlike gamestats.watch(child, ...), which ends on child 'exit', this ends when stdout closes: a helper
+/// process that inherits the pipe keeps it open after the game exits. When the launch code knows the game
+/// process (control::wait), prefer `Watcher::start` + `feed()` and call `Watcher::exit()` when it ends.
 pub fn watch<R: Read + Send + 'static>(
     stdout: R,
     name: &str,
@@ -379,6 +409,26 @@ pub fn watch_with<R: Read + Send + 'static>(
                 }
             }
             watcher.exit();
+        })
+        .ok()
+}
+
+/// Reads `stdout` on a thread into `watcher` until it closes, without ending the watch: the caller calls
+/// `watcher.exit()` when the game process ends (child 'exit' in the JS), even if the pipe stays open.
+pub fn feed<R: Read + Send + 'static>(mut stdout: R, watcher: &Watcher) -> Option<JoinHandle<()>> {
+    let feeder = watcher.feeder();
+    std::thread::Builder::new()
+        .name("gamestats-read".into())
+        .spawn(move || {
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                match stdout.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => feeder.data(&buf[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
         })
         .ok()
 }
@@ -655,5 +705,57 @@ mod tests {
         assert!(beats >= 3, "keepAlive called {beats} times");
         std::thread::sleep(Duration::from_millis(120));
         assert_eq!(*alive.lock().unwrap(), beats); // stopped with the game
+    }
+
+    #[test]
+    fn watcher_flushes_while_output_keeps_coming() {
+        let (sent, send) = collector();
+        let alive = Arc::new(Mutex::new(0));
+        let a2 = alive.clone();
+        let timing = Timing { flush_after: Duration::from_millis(50), keep_alive_every: Duration::from_millis(50) };
+        let w = Watcher::start_with("Steve", Some("play.example.com"), send, Some(Box::new(move || *a2.lock().unwrap() += 1)), timing);
+        w.data(b"Connecting to play.example.com, 25565\n[CHAT] Steve died\n");
+        let until = Instant::now() + Duration::from_millis(400);
+        while Instant::now() < until {
+            w.data(b"[Render thread/INFO]: some noise\n");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(sent.lock().unwrap().len(), 1, "report held back by the output");
+        assert!(*alive.lock().unwrap() >= 3, "keepAlive held back by the output");
+        w.exit();
+    }
+
+    #[test]
+    fn feed_exit_while_pipe_stays_open() {
+        // A helper process keeps the pipe open: exit() still sends the report.
+        struct Open(Vec<u8>, bool);
+        impl Read for Open {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if !self.1 {
+                    self.1 = true;
+                    buf[..self.0.len()].copy_from_slice(&self.0);
+                    return Ok(self.0.len());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+                Err(std::io::ErrorKind::Interrupted.into())
+            }
+        }
+        let (sent, send) = collector();
+        let w = Watcher::start("Steve", Some("play.example.com"), send, None);
+        let _reader = feed(Open(b"Connecting to play.example.com, 25565\n[CHAT] Steve died\n".to_vec(), false), &w);
+        std::thread::sleep(Duration::from_millis(100));
+        w.exit();
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(sent.lock().unwrap().len(), 1);
+        assert_eq!(sent.lock().unwrap()[0].deaths, vec!["died"]);
+    }
+
+    #[test]
+    fn parse_regex_edge_cases() {
+        // Checked with gamestats.js in node.
+        assert_eq!(parse("Steve was slain\r using X\n using Y", "Steve"), d("was slain\r using X\n"));
+        assert_eq!(parse("\u{85}Steve died", "Steve"), None);
+        assert_eq!(parse("Steve died \u{85}", "Steve"), d("died \u{85}"));
+        assert_eq!(parse("\u{feff}Steve died\u{a0}", "Steve"), d("died"));
     }
 }

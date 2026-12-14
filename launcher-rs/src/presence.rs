@@ -12,13 +12,25 @@ use std::time::Duration;
 pub const SESSION_SERVER: &str = "https://sessionserver.mojang.com";
 
 /// What presence needs from the signed-in account (account.json: name, uuid, accessToken, loginAt).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Player {
     pub name: String,
     pub uuid: String,
     pub access_token: String,
     /// Milliseconds since 1970 (account.loginAt), 0 when unknown.
     pub login_at: u64,
+}
+
+/// Never prints the Minecraft token (logs).
+impl std::fmt::Debug for Player {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Player")
+            .field("name", &self.name)
+            .field("uuid", &self.uuid)
+            .field("access_token", &if self.access_token.is_empty() { "" } else { "<redacted>" })
+            .field("login_at", &self.login_at)
+            .finish()
+    }
 }
 
 /// `new URL(path, base)` for the paths used here: relative to the base's folder (the server URL ends with '/').
@@ -134,12 +146,52 @@ fn submit_photo_at(session_server: &str, server_url: &str, player: &Player, name
     Err(error_message(&body, status).into())
 }
 
-/// `data.error || \`Erreur ${status}\``
+/// `new Error(data.error || \`Erreur ${status}\`).message`
 pub fn error_message(body: &Value, status: u16) -> String {
     match body.get("error") {
-        Some(Value::String(s)) if !s.is_empty() => s.clone(),
-        Some(Value::Number(n)) if n.as_f64() != Some(0.0) => n.to_string(),
+        Some(v) if js_truthy(v) => js_string(v),
         _ => format!("Erreur {status}"),
+    }
+}
+
+fn js_truthy(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    }
+}
+
+/// `String(v)` for a JSON value.
+fn js_string(v: &Value) -> String {
+    match v {
+        Value::Null => "null".into(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => n.as_f64().map_or_else(|| n.to_string(), js_number),
+        Value::String(s) => s.clone(),
+        // Array.prototype.join(','): null and undefined become "".
+        Value::Array(items) => {
+            items.iter().map(|i| if i.is_null() { String::new() } else { js_string(i) }).collect::<Vec<_>>().join(",")
+        }
+        Value::Object(_) => "[object Object]".into(),
+    }
+}
+
+/// Number.prototype.toString(): shortest digits, exponent form ("1e+21", "1e-7") outside [1e-6, 1e21).
+fn js_number(f: f64) -> String {
+    let abs = f.abs();
+    if f == 0.0 {
+        return "0".into();
+    }
+    if (1e-6..1e21).contains(&abs) {
+        return format!("{f}");
+    }
+    let s = format!("{f:e}");
+    match s.split_once('e') {
+        Some((m, e)) if !e.starts_with('-') => format!("{m}e+{e}"),
+        _ => s,
     }
 }
 
@@ -280,6 +332,23 @@ mod tests {
         assert_eq!(error_message(&json!({ "error": "" }), 500), "Erreur 500");
         assert_eq!(error_message(&Value::Null, 502), "Erreur 502");
         assert_eq!(error_message(&json!({ "error": 42 }), 400), "42");
+        // Like new Error(x).message in node.
+        assert_eq!(error_message(&json!({ "error": true }), 400), "true");
+        assert_eq!(error_message(&json!({ "error": false }), 400), "Erreur 400");
+        assert_eq!(error_message(&json!({ "error": 0 }), 400), "Erreur 400");
+        assert_eq!(error_message(&json!({ "error": { "a": 1 } }), 400), "[object Object]");
+        assert_eq!(error_message(&json!({ "error": ["a", null, 2] }), 400), "a,,2");
+        assert_eq!(error_message(&json!({ "error": 1e21 }), 400), "1e+21");
+        assert_eq!(error_message(&json!({ "error": 1.5e-7 }), 400), "1.5e-7");
+        assert_eq!(error_message(&json!({ "error": 0.1 }), 400), "0.1");
+        assert_eq!(error_message(&json!({ "error": -2.5 }), 400), "-2.5");
+    }
+
+    #[test]
+    fn debug_hides_token() {
+        let p = Player { name: "Steve".into(), uuid: "u".into(), access_token: "secret-token".into(), login_at: 1 };
+        let s = format!("{p:?}");
+        assert!(!s.contains("secret-token") && s.contains("Steve") && s.contains("<redacted>"), "{s}");
     }
 
     #[test]

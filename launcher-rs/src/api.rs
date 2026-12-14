@@ -79,12 +79,19 @@ pub fn gallery_image_in(cache: &Path, server_url: &str, file: &str) -> Option<Ve
         }
         let bytes = res.body_mut().with_config().limit(64 * 1024 * 1024).read_to_vec().ok()?;
         fs::create_dir_all(cache).ok()?;
-        // Written next to it then renamed: a launcher closed mid-write never leaves half a photo.
-        let tmp = cache.join(format!("{file}.part"));
+        // Written next to it then renamed: a launcher closed mid-write never leaves half a photo. Each download
+        // has its own temp name, so two downloads of the same photo never write into the same file.
+        let mut nonce = [0u8; 8];
+        getrandom::fill(&mut nonce).ok()?;
+        let nonce: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+        let tmp = cache.join(format!("{file}.{nonce}.part"));
         fs::write(&tmp, &bytes).ok()?;
         if fs::rename(&tmp, &local).is_err() {
             let _ = fs::remove_file(&tmp);
-            return None;
+            // Another download of the same photo may have won the race (Windows refuses to replace it).
+            if !local.exists() {
+                return None;
+            }
         }
         return Some(bytes);
     }
@@ -108,8 +115,21 @@ pub fn gallery_clean_in(cache: &Path, keep: &[String]) {
         if path.is_dir() {
             continue;
         }
+        // A download in progress (gallery_image_in): left alone, unless it is old (launcher closed mid-write).
+        if name.to_str().is_some_and(|n| n.ends_with(".part")) && is_recent(&path) {
+            continue;
+        }
         let _ = fs::remove_file(path);
     }
+}
+
+/// Modified less than 5 minutes ago (downloads time out after 60 s).
+fn is_recent(path: &Path) -> bool {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_none_or(|age| age < Duration::from_secs(5 * 60))
 }
 
 /// "Proposer une photo" (main.js 'gallery-submit'): sent to the website, an admin approves or refuses it there.
@@ -288,8 +308,11 @@ mod tests {
 
         fs::write(cache.join("2222222222222222.webp"), b"old").unwrap();
         fs::create_dir_all(cache.join("folder")).unwrap();
+        fs::write(cache.join("3333333333333333.jpg.0011223344556677.part"), b"half").unwrap();
         gallery_clean_in(&cache, &["0123456789abcdef.jpg".to_string()]);
         assert!(cache.join("0123456789abcdef.jpg").exists());
+        assert!(cache.join("3333333333333333.jpg.0011223344556677.part").exists()); // download in progress
+        assert!(!fs::read_dir(&cache).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("0123456789abcdef.jpg.")));
         assert!(!cache.join("2222222222222222.webp").exists());
         gallery_clean_in(&cache.join("missing"), &[]); // no photos yet: fine
         let _ = fs::remove_dir_all(&cache);
