@@ -6,6 +6,7 @@ mod control;
 mod download;
 mod events;
 mod http;
+mod minecraft;
 mod paths;
 mod progress;
 mod semver;
