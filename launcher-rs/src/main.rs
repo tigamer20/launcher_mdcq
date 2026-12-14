@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![allow(dead_code)]
 
+mod account;
+mod auth;
 mod config;
 mod control;
 mod download;
@@ -13,5 +15,9 @@ mod settings;
 mod unzip;
 
 fn main() {
+    // Migration: the Electron bridge pipes the decrypted account in (see account::import_from_stdin).
+    if std::env::args().any(|a| a == "--import-account") {
+        std::process::exit(account::import_from_stdin());
+    }
     println!("ATM Launcher {} — {}", config::VERSION, paths::root().display());
 }
