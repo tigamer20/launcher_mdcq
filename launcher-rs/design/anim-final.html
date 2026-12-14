@@ -177,7 +177,7 @@ function makeShards(){
     const mkS=(lit)=>{const c=mk(bw,bh),x=c.getContext('2d');x.translate(-bx,-by);x.beginPath();x.rect(0,0,W,H);x.clip();
       x.beginPath();x.moveTo(p[0][0],p[0][1]);for(let i=1;i<p.length;i++)x.lineTo(p[i][0],p[i][1]);x.closePath();x.clip();
       x.drawImage(FROST,0,0);
-      if(lit){x.fillStyle='rgba(215,240,255,.62)';x.fillRect(bx,by,bw,bh);const g=x.createLinearGradient(bx,by,bx+bw,by+bh);g.addColorStop(0,'rgba(255,255,255,.5)');g.addColorStop(.5,'rgba(160,220,255,.05)');g.addColorStop(1,'rgba(125,255,178,.25)');x.fillStyle=g;x.fillRect(bx,by,bw,bh);
+      if(lit){x.fillStyle='rgba(215,240,255,.16)';x.fillRect(bx,by,bw,bh);const g=x.createLinearGradient(bx,by,bx+bw,by+bh);g.addColorStop(0,'rgba(255,255,255,.5)');g.addColorStop(.5,'rgba(160,220,255,.05)');g.addColorStop(1,'rgba(125,255,178,.25)');x.fillStyle=g;x.fillRect(bx,by,bw,bh);
         x.strokeStyle='rgba(255,255,255,.95)';x.lineWidth=3;x.stroke()}
       else{const g=x.createLinearGradient(bx,by,bx+bw,by+bh);g.addColorStop(0,'rgba(255,255,255,.22)');g.addColorStop(.5,'rgba(255,255,255,0)');g.addColorStop(1,'rgba(180,220,255,.14)');x.fillStyle=g;x.fillRect(bx,by,bw,bh);
         x.strokeStyle='rgba(230,248,255,.7)';x.lineWidth=2.2;x.stroke()}
@@ -271,14 +271,14 @@ function buildParticles(){
     const P=pose(ts),F=featherDef(P,ts,row,fi);if(F.g<.3)continue;featherPt(F,s,TMP);toScreen(TMP[0],TMP[1],side,P.by,TMP2);
     addP(ts,.9+R()*1.1,TMP2[0],TMP2[1],(R()-.5)*40+side*20,(R()-.5)*30+10,1.2,30,4+R()*7,[0,1,3,2][Math.floor(R()*4)],8+R()*14,R()*TAU,.8)}
   // shockwave snow blast
-  for(let i=0;i<900;i++){const a=R()*TAU,r0=20+R()*50,sp=380+Math.pow(R(),.6)*1300;addP(T_WAVE+R()*.06,1.1+R()*1.7,CX+Math.cos(a)*r0,bodyY(T_WAVE)+22+Math.sin(a)*r0*.8,Math.cos(a)*sp,Math.sin(a)*sp*.8,2.6,36,3+R()*7,R()<.45?0:R()<.6?1:R()<.5?3:2,10+R()*20,R()*TAU,.72)}
+  for(let i=0;i<760;i++){const a=R()*TAU,r0=20+R()*50,sp=380+Math.pow(R(),.6)*1300;addP(T_WAVE+R()*.06,1.1+R()*1.7,CX+Math.cos(a)*r0,bodyY(T_WAVE)+22+Math.sin(a)*r0*.8,Math.cos(a)*sp,Math.sin(a)*sp*.8,2.6,36,2.5+R()*6,R()<.45?0:R()<.6?1:R()<.5?3:2,10+R()*20,R()*TAU,.55)}
   // dissolve: feathers crumble into falling snow (spawned where/when each feather segment vanishes)
   for(let i=0;i<1100;i++){const side=R()<.5?-1:1,row=R()<.4?0:R()<.6?1:R()<.6?2:3,fi=Math.floor(R()*ROWS[row].n),s=R();
     const q=lerp(ROWS[row].q0,ROWS[row].q1,(fi+.5)/ROWS[row].n),ts=T_DISS+(1-q)*.2+(1-s)*.55;
     const P=pose(ts),F=featherDef(P,ts,row,fi);featherPt(F,s,TMP);toScreen(TMP[0],TMP[1],side,P.by,TMP2);const x1=TMP2[0],y1=TMP2[1];
     const P2=pose(ts-.03),F2=featherDef(P2,ts-.03,row,fi);featherPt(F2,s,TMP);toScreen(TMP[0],TMP[1],side,P2.by,TMP2);
     const vx=(x1-TMP2[0])/.03*.35,vy=(y1-TMP2[1])/.03*.35;
-    addP(ts,1.5+R()*2.0,x1,y1,vx+(R()-.5)*50,vy+(R()-.5)*40-10,1.6,28+R()*20,3+R()*6,row>=2?0:row===1?(R()<.5?3:1):(R()<.5?1:2),12+R()*22,R()*TAU,.85)}
+    addP(ts,1.5+R()*2.0,x1,y1,vx+(R()-.5)*50,vy+(R()-.5)*40-10,1.6,28+R()*20,2.5+R()*5,row>=2?0:row===1?(R()<.5?3:1):(R()<.5?1:2),12+R()*22,R()*TAU,.55)}
   // body dissolve
   for(let i=0;i<260;i++){const ts=T_DISS+.05+R()*.6,by=bodyY(ts);const a=R()*TAU,rr=Math.sqrt(R());const x=CX+Math.cos(a)*rr*54,y=by+20+Math.sin(a)*rr*80-(R()<.35?90:0);
     addP(ts,1.5+R()*1.6,x,y,(R()-.5)*50,(R()-.5)*30,1.6,30,3+R()*6,R()<.5?1:3,10+R()*20,R()*TAU,.8)}
@@ -353,7 +353,7 @@ function render(t){
   CZ=1;
   if(t>T_FLAP&&t<T_WAVE)CZ=1-.04*eIO(cl01((t-T_FLAP)/.23));
   else if(t>=T_WAVE&&t<T_DIM+.3){const u=t-T_WAVE;CZ=u<.06?.96+.1*eOutC(u/.06):1+.06*Math.exp(-(u-.06)*4.5)}
-  T0();ctx.fillStyle=COL.night;ctx.fillRect(-20,-20,W+40,H+40);
+  T0();ctx.fillStyle=COL.night;ctx.fillRect(-80,-80,W+160,H+160);
   const hb=heart(t);
   const Z=t<T_SHATTER?1+.03*eIO(cl01(t/T_SHATTER))+.006*hb:1.03;
   const LOX=CX,LOY=bodyY(T_WAVE)+22; // iris origin = logo at the climax
@@ -368,11 +368,11 @@ function render(t){
     if(t<.7){T0();sparkle(104,160,30,Math.sin(Math.PI*cl01((t-.08)/.5))*.9,t*1.5);T(Z,0,0,Z,CX-CX*Z,CY-CY*Z)}
     if(t>T_FROST){
       // thin overall rime so the unfrozen centre already reads as cold glass (no dark hole)
-      ctx.globalAlpha=.45*sstep(T_FROST,T_FROST+1.0,t);ctx.drawImage(FROST,0,0);ctx.globalAlpha=1;
+      ctx.globalAlpha=.72*sstep(T_FROST,T_FROST+.9,t);ctx.drawImage(FROST,0,0);ctx.globalAlpha=1;
       ctx.save();ctx.beginPath();ctx.rect(0,0,W,H);const n=96;
       for(let i=0;i<=n;i++){const a=i/n*TAU,r=frostR(t,a);const x=CX+Math.cos(a)*r*1.12,y=CY+Math.sin(a)*r;i?ctx.lineTo(x,y):ctx.moveTo(x,y)}
       ctx.closePath();ctx.clip('evenodd');ctx.drawImage(FROST,0,0);ctx.restore();
-      if(t<T_FROST+1.3){ctx.globalCompositeOperation='lighter';const fa=1-sstep(T_FROST+.95,T_FROST+1.3,t);
+      if(t<T_FROST+1.1){ctx.globalCompositeOperation='lighter';const fa=1-sstep(T_FROST+.7,T_FROST+1.05,t);
         ctx.beginPath();for(let i=0;i<=n;i++){const a=i/n*TAU,r=frostR(t,a);const x=CX+Math.cos(a)*r*1.12,y=CY+Math.sin(a)*r;i?ctx.lineTo(x,y):ctx.moveTo(x,y)}
         ctx.strokeStyle=COL.blue;ctx.globalAlpha=.2*fa;ctx.lineWidth=16;ctx.stroke();ctx.strokeStyle=COL.ice;ctx.globalAlpha=.7*fa;ctx.lineWidth=1.6;ctx.stroke();
         ctx.globalAlpha=1;ctx.globalCompositeOperation='source-over'}
@@ -404,7 +404,7 @@ function render(t){
   // ---------- 2. night sky behind the shards (stars + aurora veils) ----------
   if(t>=T_SHATTER-.001&&!fullNew){
     T0();
-    const g=ctx.createLinearGradient(0,0,0,H);g.addColorStop(0,'#04070c');g.addColorStop(.6,'#081420');g.addColorStop(1,'#0b1a26');ctx.fillStyle=g;ctx.fillRect(-20,-20,W+40,H+40);
+    const g=ctx.createLinearGradient(0,0,0,H);g.addColorStop(0,'#04070c');g.addColorStop(.6,'#081420');g.addColorStop(1,'#0b1a26');ctx.fillStyle=g;ctx.fillRect(-80,-80,W+160,H+160);
     ctx.fillStyle=COL.ice;
     for(let i=0;i<NST;i++){ctx.globalAlpha=.25+.3*Math.sin(t*2.3+ST_p[i])+.3;const s=ST_s[i];ctx.fillRect(ST_x[i],ST_y[i],s,s)}
     const au=.35*sstep(T_SHATTER,T_SHATTER+.3,t)+.3*sstep(T_SHATTER+.3,T_BIRD,t)+.35*sstep(T_BIRD,T_BIRD+.6,t);
@@ -414,6 +414,9 @@ function render(t){
           const h=200*(1+.22*Math.sin(x*.009+t*.6+ph*1.7));const a=au*amp*(.42+.38*Math.sin(x*.0042+t*.5+ph*1.3))*(.35+.65*Math.sin(Math.min(1,x/W)*Math.PI));
           if(a<=.02)continue;ctx.globalAlpha=a;ctx.drawImage(tex,((i*sw+c*300)|0)%1024,0,sw,256,x,y-h,dw+1,h)}}
       ctx.globalCompositeOperation='source-over'}
+    // light leaking through the gaps between the shards (so they read as depth, never black)
+    const bl=sstep(T_SHATTER-.01,T_SHATTER+.08,t)*(1-sstep(2.6,3.1,t));
+    if(bl>0){ctx.globalCompositeOperation='lighter';ctx.globalAlpha=.55*bl;ctx.drawImage(GLO.blue,IPX-760,IPY-560,1520,1120);ctx.globalAlpha=.4*bl;ctx.drawImage(GLO.mint,CX-260,CY-260,520,520);ctx.globalCompositeOperation='source-over'}
     ctx.globalAlpha=1;
   }
 
@@ -435,7 +438,7 @@ function render(t){
           const co=Math.cos(ro),si=Math.sin(ro);
           T(co*sx,si*sx,-si*sy,co*sy,px,py);
           if(pass===0){ctx.globalAlpha=1-sstep(.84,1,k);ctx.drawImage(ATLAS,sh.ax,cs<0?sh.ly:sh.ay,sh.w,sh.h,sh.ox,sh.oy,sh.w,sh.h)}
-          else{const lit=gi===0?(.4*e*e+.5*Math.pow(1-Math.abs(cs),3)*Math.min(1,hit*3)):.16*Math.min(1,k*3);
+          else{const lit=gi===0?(.28*e*e+.45*Math.pow(1-Math.abs(cs),3)*Math.min(1,hit*3)):.16*Math.min(1,k*3);
             const al=clamp(lit,0,1)*(1-sstep(.85,1,k));if(al>.1){ctx.globalAlpha=al;ctx.drawImage(ATLAS,sh.ax,sh.ly,sh.w,sh.h,sh.ox,sh.oy,sh.w,sh.h)}}}
       }}
     T0();const fl=Math.exp(-hit*8)*.3;if(fl>.01){ctx.globalCompositeOperation='lighter';ctx.globalAlpha=fl;ctx.fillStyle=COL.ice;ctx.fillRect(0,0,W,H)}
@@ -481,12 +484,12 @@ function render(t){
     T0();ctx.save();if(!fullNew){ctx.beginPath();ctx.arc(LOX,LOY,irisR,0,TAU);ctx.clip()}
     T(nz,0,0,nz,CX-CX*nz,CY-CY*nz);ctx.drawImage(NEW,0,0,W,H);T0();
     ctx.restore();
-    if(!fullNew){const R0=Math.max(0,irisR-80);
+    if(!fullNew){const R0=Math.max(0,irisR-110);
       // feathered inner edge (radial-gradient ring mesh), then a soft ice halo straddling the edge
-      let g=ctx.createRadialGradient(LOX,LOY,R0,LOX,LOY,irisR);g.addColorStop(0,'rgba(6,14,22,0)');g.addColorStop(1,'rgba(6,14,22,.8)');
+      let g=ctx.createRadialGradient(LOX,LOY,R0,LOX,LOY,irisR);g.addColorStop(0,'rgba(14,52,62,0)');g.addColorStop(1,'rgba(14,52,62,.55)');
       ctx.fillStyle=g;ctx.beginPath();ctx.arc(LOX,LOY,irisR,0,TAU);ctx.arc(LOX,LOY,R0,0,TAU,true);ctx.fill();
-      ctx.globalCompositeOperation='lighter';const r1=Math.max(0,irisR-46),r2=irisR+46;g=ctx.createRadialGradient(LOX,LOY,r1,LOX,LOY,r2);
-      g.addColorStop(0,'rgba(124,196,255,0)');g.addColorStop(.5,'rgba(170,225,255,.32)');g.addColorStop(.62,'rgba(125,255,178,.16)');g.addColorStop(1,'rgba(125,255,178,0)');
+      ctx.globalCompositeOperation='lighter';const r1=Math.max(0,irisR-70),r2=irisR+70;g=ctx.createRadialGradient(LOX,LOY,r1,LOX,LOY,r2);
+      g.addColorStop(0,'rgba(124,196,255,0)');g.addColorStop(.5,'rgba(170,225,255,.2)');g.addColorStop(.62,'rgba(125,255,178,.1)');g.addColorStop(1,'rgba(125,255,178,0)');
       ctx.fillStyle=g;ctx.beginPath();ctx.arc(LOX,LOY,r2,0,TAU);ctx.arc(LOX,LOY,r1,0,TAU,true);ctx.fill();ctx.globalCompositeOperation='source-over'}
     ctx.globalAlpha=1}
 
@@ -498,12 +501,12 @@ function render(t){
     // rays
     if(cu<.95){const rl=eOutC(cl01(cu/.22)),ra=Math.pow(1-cu/.95,2)*.34;
       for(let i=0;i<NRAY;i++){const an=RY_a[i]+cu*.25,L=RY_l[i]*rl;T0();ctx.globalAlpha=ra;featherRay(LOX,LOY,an,L,RY_w[i])}T0()}
-    for(let ring=0;ring<2;ring++){const u=cu-ring*.12;if(u<=0)continue;const k=cl01(u/1.15);const r=1250*eOutQ(k)*(ring?0.8:1);const fa=(1-k)*(1-k)*(ring?.6:1);
+    for(let ring=0;ring<2;ring++){const u=cu-ring*.12;if(u<=0)continue;const k=cl01(u/1.15);const r=1250*eOutQ(k)*(ring?0.8:1);const fa=(1-k)*(1-k)*(ring?.35:1)*Math.min(1,u/.07);
       ctx.beginPath();ctx.arc(LOX,LOY,Math.max(1,r-12),0,TAU);ctx.strokeStyle=COL.green;ctx.globalAlpha=.16*fa;ctx.lineWidth=22;ctx.stroke();
       ctx.beginPath();ctx.arc(LOX,LOY,Math.max(1,r-4),0,TAU);ctx.strokeStyle=COL.blue;ctx.globalAlpha=.34*fa;ctx.lineWidth=8;ctx.stroke();
-      ctx.beginPath();ctx.arc(LOX,LOY,r,0,TAU);ctx.strokeStyle=COL.white;ctx.globalAlpha=.8*fa;ctx.lineWidth=2.4;ctx.stroke()}
+      if(!ring){ctx.beginPath();ctx.arc(LOX,LOY,r,0,TAU);ctx.strokeStyle=COL.white;ctx.globalAlpha=.8*fa;ctx.lineWidth=2.4;ctx.stroke()}}
     // chest flash: capped at ~85%, two frames, quick decay
-    const fl=cu<.06?.85:.85*Math.exp(-(cu-.06)*12);if(fl>.01){ctx.globalAlpha=fl;ctx.drawImage(GLO.white,LOX-170,LOY-170,340,340);ctx.globalAlpha=fl*.6;ctx.drawImage(GLO.ice,LOX-520,LOY-14,1040,28)}
+    const fl=cu<.06?.85:.85*Math.exp(-(cu-.06)*12);if(fl>.01){ctx.globalAlpha=fl*.8;ctx.drawImage(GLO.white,LOX-120,LOY-120,240,240);ctx.globalAlpha=fl*.6;ctx.drawImage(GLO.ice,LOX-520,LOY-14,1040,28)}
     ctx.globalAlpha=1;ctx.globalCompositeOperation='source-over'}
 
   // ---------- 9. particles ----------
@@ -529,7 +532,7 @@ function featherRay(x,y,an,L,w){const dx=Math.cos(an),dy=Math.sin(an);ctx.transf
 function TB(sd,by){T(BS*sd,0,0,-BS,CX,by)}
 function drawBird(t){
   const P=pose(t),by=P.by;
-  const vis=sstep(T_BIRD-.02,T_BIRD+.15,t)*(1-.6*sstep(T_WAVE+.04,T_WAVE+.3,t));
+  const vis=sstep(T_BIRD-.02,T_BIRD+.15,t)*(1-.72*sstep(T_WAVE+.04,T_WAVE+.28,t));
   const bodyFade=1-sstep(T_DISS,T_DISS+.6,t);
   const grow=eOutBack(cl01((t-T_BIRD)/.7),1.6);
   T0();ctx.globalCompositeOperation='lighter';
@@ -555,12 +558,12 @@ function drawBird(t){
   const ba=vis*bodyFade;
   if(ba>0.01){const gs=Math.max(.01,grow);
     // tail: short wide rounded fan
-    for(let j=0;j<8;j++){const jj=j-3.5,an=Math.PI/2+jj*.13+Math.sin(t*1.7+j)*.02;T0();ctx.globalAlpha=.42*ba;featherSprite(j&1?FT.S:FT.S2,CX+jj*4*gs,by+62*gs,an,92*gs,40*gs,1)}
+    for(let j=0;j<9;j++){const jj=j-4,an=Math.PI/2+jj*.17+Math.sin(t*1.7+j)*.02;T0();ctx.globalAlpha=.24*ba;featherSprite(j&1?FT.C:FT.S2,CX+jj*6*gs,by+46*gs,an,(112-Math.abs(jj)*5)*gs,44*gs,1)}
     T(gs,0,0,gs,CX-CX*gs,by-by*gs);
     // body: broad soft teardrop (dark base for silhouette, then light)
-    const bodyPath=()=>{ctx.beginPath();ctx.moveTo(CX,by-74);ctx.bezierCurveTo(CX+50,by-70,CX+64,by+6,CX+52,by+56);ctx.quadraticCurveTo(CX+36,by+100,CX,by+102);
-      ctx.quadraticCurveTo(CX-36,by+100,CX-52,by+56);ctx.bezierCurveTo(CX-64,by+6,CX-50,by-70,CX,by-74);ctx.closePath()};
-    ctx.globalCompositeOperation='source-over';ctx.globalAlpha=.6*ba;ctx.fillStyle='#06201f';bodyPath();ctx.fill();
+    const bodyPath=()=>{ctx.beginPath();ctx.moveTo(CX,by-78);ctx.bezierCurveTo(CX+70,by-78,CX+74,by+8,CX+58,by+58);ctx.quadraticCurveTo(CX+40,by+104,CX,by+106);
+      ctx.quadraticCurveTo(CX-40,by+104,CX-58,by+58);ctx.bezierCurveTo(CX-74,by+8,CX-70,by-78,CX,by-78);ctx.closePath()};
+    ctx.globalCompositeOperation='source-over';ctx.globalAlpha=.85*ba;ctx.fillStyle='#06201f';bodyPath();ctx.fill();
     ctx.globalCompositeOperation='lighter';
     let g=ctx.createLinearGradient(CX,by-74,CX,by+102);g.addColorStop(0,'rgba(235,248,255,.9)');g.addColorStop(.45,'rgba(190,230,255,.7)');g.addColorStop(1,'rgba(125,255,178,.55)');
     ctx.fillStyle=g;ctx.globalAlpha=.55*ba;bodyPath();ctx.fill();ctx.strokeStyle=COL.ice;ctx.lineWidth=5;ctx.globalAlpha=.14*ba;ctx.stroke();
@@ -599,7 +602,7 @@ function logoXY(t){ // returns [cx,cy,r]
   let cx=CX,cy=bodyY(Math.min(t,T_DIM))+22,r=40;
   const up=eIO(cl01((t-T_DIM)/.5));cy=lerp(cy,Y_LOGO,up);r=lerp(40,30,up);
   const fly=cl01((t-T_FLY)/.65);
-  if(fly>0){const fe=eIO(fly),u=1-fe;cx=u*u*CX+2*u*fe*300+fe*fe*29;cy=u*u*Y_LOGO+2*u*fe*(-10)+fe*fe*20;r=lerp(30,11,fe);
+  if(fly>0){const fe=eIO(fly),u=1-fe;cx=u*u*CX+2*u*fe*330+fe*fe*29;cy=u*u*Y_LOGO+2*u*fe*34+fe*fe*20;r=lerp(30,11,fe);
     const lu=t-T_LAND;if(lu>0)r*=1+.4*Math.sin(Math.PI*Math.min(1,lu/.22))*Math.exp(-lu*3)}
   return [cx,cy,r]}
 function drawLine(s,pre,y,t0,stag,dur,t,fill,sweepX,ca,dy){
@@ -615,10 +618,10 @@ function drawCard(t){
     const tx=lx,ty=ly-lr0*1.04; // top vertex
     for(let pass=0;pass<2;pass++){ctx.beginPath();
       for(let i=0;i<NC;i++){const d=T_TRACE-CM_t[i];
-        for(let j=0;j<8;j++){const p=cl01((t-CM_t[i]-j*.018)/d);const rho=lr0*1.04+(CM_r[i]-lr0)*(1-p*p),th=-Math.PI/2-CM_sw[i]*Math.pow(1-p,1.3)+CM_a[i]*(1-p)*(1-p)*0;
+        for(let j=0;j<9;j++){const p=cl01((t-CM_t[i]-j*.008)/d);const rho=lr0*1.04+(CM_r[i]-lr0)*(1-p*p),th=-Math.PI/2-CM_sw[i]*Math.pow(1-p,1.3)+CM_a[i]*(1-p)*(1-p)*0;
           const x=lx+Math.cos(th+CM_a[i]*(1-p))*rho,y=ly+Math.sin(th+CM_a[i]*(1-p))*rho*.85-(1-p)*0;
           if(t<CM_t[i]||(j===0&&p>=1&&t>T_TRACE+.03))break;j?ctx.lineTo(x,y):ctx.moveTo(x,y)}}
-      ctx.strokeStyle=pass?COL.white:COL.mint;ctx.globalAlpha=pass?.9:.35;ctx.lineWidth=pass?1.6:6;ctx.stroke()}
+      ctx.strokeStyle=pass?COL.white:COL.mint;ctx.globalAlpha=pass?.8:.25;ctx.lineWidth=pass?1.3:5;ctx.stroke()}
     for(let i=0;i<NC;i++){const p=cl01((t-CM_t[i])/(T_TRACE-CM_t[i]));if(t<CM_t[i]||p>=1)continue;const rho=lr0*1.04+(CM_r[i]-lr0)*(1-p*p),th=-Math.PI/2-CM_sw[i]*Math.pow(1-p,1.3)+CM_a[i]*(1-p);
       ctx.globalAlpha=.9;ctx.drawImage(SPR[0],lx+Math.cos(th)*rho-7,ly+Math.sin(th)*rho*.85-7,14,14)}
     // gathering light at the top vertex, then the two tracing sparks
@@ -657,8 +660,9 @@ function drawCard(t){
     const lines=[[L1,P1,Y_L1,T_TITLE,'#f4fbff',2],[L2,P2,Y_L2,T_TITLE+.1,L2G,3]];
     for(const [s,pre,y,t0,fill,ei] of lines){const k=cl01((t-t0)/.6);if(k<=0)continue;const o=ex(ei),ca=1-o;if(ca<=0)continue;const dy=-24*o;
       const sc=1.1-.1*eOutExpo(k);
-      if(k<.3){ctx.textAlign='center';const g=sc*1.08;T(g,0,0,g,CX-CX*g,y-y*g);ctx.globalAlpha=ca*.22*(1-k/.3);ctx.fillStyle=fill;ctx.fillText(s,CX,y)}
-      ctx.textAlign='left';T(sc,0,0,sc,CX-CX*sc,y-y*sc);drawLine(s,pre,y,t0,.022,.55,t,fill,swX===null?null:swX-(ei-2)*70,ca,dy)}
+      ctx.textAlign='left';
+      if(k<.3){const g=sc*1.07;T(g,0,0,g,CX-CX*g,y-y*g);drawLine(s,pre,y,t0,.022,.55,t,fill,null,ca*.2*(1-k/.3),dy)}
+      T(sc,0,0,sc,CX-CX*sc,y-y*sc);drawLine(s,pre,y,t0,.022,.55,t,fill,swX===null?null:swX-(ei-2)*70,ca,dy)}
     T0();ctx.textAlign='center';
     const im=t-T_TITLE-.1;if(im>0&&im<.8){ctx.globalCompositeOperation='lighter';ctx.globalAlpha=Math.exp(-im*5)*.6*(1-ex(2));const wv=eOutC(cl01(im/.4));ctx.drawImage(GLO.ice,CX-560*wv,Y_L1+42-8,1120*wv,16);ctx.globalCompositeOperation='source-over'}
     // subtitle
