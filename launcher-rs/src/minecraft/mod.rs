@@ -79,3 +79,33 @@ pub(crate) fn test_script(path: &Path, content: &str) {
         }
     }
 }
+
+/// A local HTTP server for the tests: path -> (status, body). Answers until the test process ends.
+#[cfg(test)]
+pub(crate) fn fake_server(routes: Vec<(&str, u16, Vec<u8>)>) -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let routes: std::collections::HashMap<String, (u16, Vec<u8>)> = routes.into_iter().map(|(p, s, b)| (p.to_string(), (s, b))).collect();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut line = String::new();
+            if r.read_line(&mut line).is_err() {
+                continue;
+            }
+            loop {
+                let mut h = String::new();
+                if r.read_line(&mut h).map_or(true, |n| n <= 2) {
+                    break;
+                }
+            }
+            let path = line.split(' ').nth(1).unwrap_or("").to_string();
+            let (status, body) = routes.get(&path).cloned().unwrap_or((404, b"not found".to_vec()));
+            let _ = write!(s, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            let _ = s.write_all(&body);
+        }
+    });
+    base
+}

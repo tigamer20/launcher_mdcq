@@ -33,10 +33,7 @@ pub fn install_neoforge(root: &Path, minecraft_version: &str, neoforge_version: 
     // 2. The official installer from NeoForge's maven, checked with its SHA-1
     on_status(Status::new(Step::Neoforge, "Téléchargement de NeoForge..."));
     let installer_url = format!("{NEOFORGE_MAVEN}{neoforge_version}/neoforge-{neoforge_version}-installer.jar");
-    let sha1 = http::get_bytes(&format!("{installer_url}.sha1"), 4096)
-        .ok()
-        .map(|b| String::from_utf8_lossy(&b).trim().chars().take(40).collect::<String>())
-        .filter(|s| s.len() == 40 && s.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)));
+    let sha1 = fetch_sha1(&format!("{installer_url}.sha1"))?;
     let installers = root.join("installers");
     let installer = installers.join(format!("neoforge-{neoforge_version}-installer.jar"));
     download_all(&[Task { url: installer_url, dest: installer.clone(), sha1, size: None, executable: false }], &|_, _, _, _| {})?;
@@ -56,6 +53,24 @@ pub fn install_neoforge(root: &Path, minecraft_version: &str, neoforge_version: 
         return Err(format!("L'installation de NeoForge a échoué (voir installers/neoforge-{neoforge_version}.log)").into());
     }
     Ok(id)
+}
+
+/// The installer's published SHA-1. A network error fails (like the JS fetch); an error status or a body that
+/// isn't a SHA-1 gives None, and the installer is then downloaded without the check (like the JS).
+pub(crate) fn fetch_sha1(url: &str) -> Result<Option<String>> {
+    let mut res = http::api().get(url).call()?;
+    if !res.status().is_success() {
+        return Ok(None);
+    }
+    let body = res.body_mut().with_config().limit(4096).read_to_vec();
+    let body = match body {
+        Ok(b) => b,
+        Err(ureq::Error::BodyExceedsLimit(_)) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let sha1: String = String::from_utf8_lossy(&body).trim().chars().take(40).collect();
+    let valid = sha1.len() == 40 && sha1.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c));
+    Ok(valid.then_some(sha1))
 }
 
 /// javaw.exe has no console output on Windows: use java.exe for the installer.
@@ -138,6 +153,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn falls_back_to_old_flag() {
+        let _guard = control::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("atm-neoforge-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -159,6 +175,82 @@ mod tests {
         let (code, output) = run(&dir.join("missing-java"), Path::new("x.jar"), "--install-client", &dir, &on_status);
         assert_eq!(code, Some(-1));
         assert!(!output.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn installer_sha1() {
+        let good = "0123456789abcdef0123456789abcdef01234567";
+        let base = crate::minecraft::fake_server(vec![
+            ("/good.sha1", 200, format!("{good}  neoforge-installer.jar\n").into_bytes()),
+            ("/html.sha1", 200, b"<html>maintenance</html>".to_vec()),
+            ("/upper.sha1", 200, good.to_uppercase().into_bytes()),
+            ("/huge.sha1", 200, vec![b'a'; 10_000]),
+        ]);
+        assert_eq!(fetch_sha1(&format!("{base}/good.sha1")).unwrap().as_deref(), Some(good));
+        // Error status or not a SHA-1: downloaded without the check (like the JS).
+        assert_eq!(fetch_sha1(&format!("{base}/missing.sha1")).unwrap(), None);
+        assert_eq!(fetch_sha1(&format!("{base}/html.sha1")).unwrap(), None);
+        assert_eq!(fetch_sha1(&format!("{base}/upper.sha1")).unwrap(), None);
+        assert_eq!(fetch_sha1(&format!("{base}/huge.sha1")).unwrap(), None);
+        // Network error: the install stops (like the JS fetch).
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        assert!(fetch_sha1(&format!("http://127.0.0.1:{port}/x.sha1")).is_err());
+    }
+
+    // Annuler while the installer runs kills it, and the install fails with "Installation annulée."
+    #[cfg(unix)]
+    #[test]
+    fn cancel_kills_installer() {
+        let _guard = control::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("atm-neoforge-cancel-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let slow = dir.join("slow-java");
+        crate::minecraft::test_script(&slow, "#!/bin/sh\n[ \"$1\" = -jar ] || exit 0\necho 'Downloading libraries'\nexec sleep 30\n");
+        let quick = dir.join("quick-java");
+        crate::minecraft::test_script(&quick, "#!/bin/sh\necho done\n");
+
+        control::begin();
+        let started = std::time::Instant::now();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let java = slow.clone();
+        let root = dir.clone();
+        std::thread::spawn(move || {
+            let r = run_with_fallback(&java, Path::new("installer.jar"), &root, &|_| {});
+            let _ = tx.send(r.map_err(|e| e.to_string()));
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        control::cancel();
+        let result = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("the installer was not stopped");
+        assert_eq!(result.unwrap_err(), control::CANCELLED);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        control::end();
+
+        // Annuler at the moment the installer exits must not hang (lock order between cancel() and wait()).
+        for i in 0..20u64 {
+            control::begin();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let java = quick.clone();
+            let root = dir.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(run_with_fallback(&java, Path::new("installer.jar"), &root, &|_| {}).is_ok());
+            });
+            let canceller = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(i % 5 * 10));
+                for _ in 0..200 {
+                    control::cancel();
+                    std::thread::sleep(std::time::Duration::from_micros(500));
+                }
+            });
+            rx.recv_timeout(std::time::Duration::from_secs(10)).expect("deadlock between Annuler and the installer");
+            canceller.join().unwrap();
+            control::end();
+        }
+        control::begin(); // end() keeps "cancelled": leave a clean state for the other tests
+        control::end();
         let _ = fs::remove_dir_all(&dir);
     }
 }

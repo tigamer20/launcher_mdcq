@@ -41,7 +41,11 @@ pub fn java_platform() -> Option<&'static str> {
 /// Downloads the Java `component` (e.g. "java-runtime-delta") into ROOT/runtime/<component>.
 /// Returns the java executable (javaw.exe on Windows), or "java" when Mojang has no build for this system.
 pub fn install_java(root: &Path, component: &str, on_progress: OnProgress) -> Result<PathBuf> {
-    let all: Value = http::get_json(JAVA_MANIFEST)?;
+    install_java_from(root, component, on_progress, JAVA_MANIFEST)
+}
+
+pub(crate) fn install_java_from(root: &Path, component: &str, on_progress: OnProgress, java_manifest: &str) -> Result<PathBuf> {
+    let all: Value = http::get_json(java_manifest)?;
     let entry = java_platform().and_then(|p| all.get(p)).and_then(|p| p.get(component)).and_then(|c| c.get(0));
     let Some(manifest_url) = entry.and_then(|e| e.get("manifest")).and_then(|m| m.get("url")).and_then(Value::as_str) else {
         return Ok(PathBuf::from("java")); // no official build for this system: use the Java installed on the PC

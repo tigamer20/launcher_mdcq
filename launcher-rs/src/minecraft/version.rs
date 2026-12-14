@@ -48,24 +48,28 @@ fn read_os_release() -> String {
         };
         (err == 0).then_some(value)
     };
-    let build = {
-        let name = wide("CurrentBuildNumber");
+    let string = |name: &str| -> Option<String> {
+        let name = wide(name);
         let mut buf = [0u16; 64];
         let mut size = (buf.len() * 2) as u32;
         // SAFETY: valid NUL-terminated strings and a buffer whose size in bytes is passed.
         let err = unsafe {
             RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr() as *mut _, &mut size)
         };
-        if err == 0 {
+        (err == 0).then(|| {
             let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
             String::from_utf16_lossy(&buf[..len])
-        } else {
-            String::new()
-        }
+        })
     };
-    match (dword("CurrentMajorVersionNumber"), dword("CurrentMinorVersionNumber")) {
-        (Some(major), Some(minor)) => format!("{major}.{minor}.{build}"),
-        _ => String::new(),
+    let build = string("CurrentBuildNumber").unwrap_or_default();
+    // CurrentMajorVersionNumber exists from Windows 10; Windows 7 / 8.1 only have CurrentVersion ("6.1", "6.3").
+    let major_minor = match (dword("CurrentMajorVersionNumber"), dword("CurrentMinorVersionNumber")) {
+        (Some(major), Some(minor)) => Some(format!("{major}.{minor}")),
+        _ => string("CurrentVersion"),
+    };
+    match major_minor {
+        Some(v) => format!("{v}.{build}"),
+        None => String::new(),
     }
 }
 
@@ -125,7 +129,50 @@ pub(crate) fn rules_allow_on(rules: Option<&Value>, features: &[(&str, bool)], e
 }
 
 /// Tiny regex for the os.version rules ("^10\\.", "^10\\.5\\.\\d$"): ^ $ . \d \w \s \x * + ?.
+/// A pattern using anything else ([..], (..), |, {n}, ^ or $ in the middle) doesn't match: better than matching wrongly.
 fn regex_test(pattern: &str, text: &str) -> bool {
+    if !regex_supported(pattern) {
+        eprintln!("Règle os.version non prise en charge, ignorée: {pattern}");
+        return false;
+    }
+    regex_match(pattern, text)
+}
+
+/// True when the pattern only uses what regex_match understands.
+fn regex_supported(pattern: &str) -> bool {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut i = 0;
+    let mut prev_quantifiable = false;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '\\' => {
+                // \b, \D, \1... mean something else in a regex: only \d \w \s and escaped punctuation are known.
+                match chars.get(i + 1) {
+                    Some(n) if matches!(n, 'd' | 'w' | 's') || !n.is_ascii_alphanumeric() => {}
+                    _ => return false,
+                }
+                i += 2;
+                prev_quantifiable = true;
+                continue;
+            }
+            '^' if i == 0 => prev_quantifiable = false,
+            '$' if i == chars.len() - 1 => {}
+            '^' | '$' | '[' | ']' | '(' | ')' | '|' | '{' | '}' => return false,
+            '*' | '+' | '?' => {
+                if !prev_quantifiable {
+                    return false; // "a**", "a*?" (lazy) or a leading quantifier
+                }
+                prev_quantifiable = false;
+            }
+            _ => prev_quantifiable = true,
+        }
+        i += 1;
+    }
+    true
+}
+
+fn regex_match(pattern: &str, text: &str) -> bool {
     #[derive(Clone, Copy)]
     enum Atom {
         Any,
@@ -473,6 +520,14 @@ mod tests {
         assert!(regex_test("10\\.", "6.10.0"));
         assert!(regex_test("^6\\.\\d+-arch$", "6.12-arch"));
         assert!(regex_test("^a.?b$", "ab"));
+        // Unsupported syntax never matches (instead of being read as literal text).
+        assert!(!regex_test("^(10|11)\\.", "10.0"));
+        assert!(!regex_test("^1[01]\\.", "10.0"));
+        assert!(!regex_test("^\\d{2}\\.", "10.0"));
+        assert!(!regex_test("^10$|^11", "10"));
+        assert!(!regex_test("\\b10", "10"));
+        assert!(!regex_test("^1+?0", "10"));
+        assert!(regex_supported("^10\\.5\\.\\d$"));
     }
 
     #[test]

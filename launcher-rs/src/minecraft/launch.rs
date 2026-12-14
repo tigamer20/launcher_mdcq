@@ -8,14 +8,21 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Account {
     pub name: String,
     pub uuid: String,
     pub access_token: String,
+}
+
+/// The access token is never printed (logs, dbg!, errors).
+impl std::fmt::Debug for Account {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Account").field("name", &self.name).field("uuid", &self.uuid).field("access_token", &"<masqué>").finish()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -37,8 +44,8 @@ pub struct LaunchOptions {
 
 /// The running game. stdout and stderr are already copied to <gameDir>/logs/launcher-latest.log by background
 /// threads (so `child.stdout` / `child.stderr` are None); every stdout line is also sent to `lines` for the stats
-/// watcher (gamestats.js reads child.stdout). Lines are dropped when nobody reads fast enough; the channel closes
-/// when the game exits. Wait for the exit with `child.wait()` / `try_wait()`.
+/// watcher (gamestats.js reads child.stdout). No line is dropped (the channel is unbounded, so keep reading it or
+/// drop the receiver); the channel closes when the game exits. Wait for the exit with `child.wait()` / `try_wait()`.
 pub struct Game {
     pub child: Child,
     pub lines: Receiver<String>,
@@ -152,7 +159,13 @@ pub fn build_args(root: &Path, installed: &Installed, options: &LaunchOptions) -
             if cfg!(target_os = "macos") {
                 jvm.insert(0, "-XstartOnFirstThread".into());
             }
-            let game = version.get("minecraftArguments").and_then(Value::as_str).unwrap_or("").split(' ').map(String::from).collect();
+            let game = version
+                .get("minecraftArguments")
+                .and_then(Value::as_str)
+                .ok_or("Version Minecraft invalide: arguments manquants")?
+                .split(' ')
+                .map(String::from)
+                .collect();
             (jvm, game)
         }
     };
@@ -185,7 +198,7 @@ pub fn launch(root: &Path, installed: &Installed, options: &LaunchOptions) -> Re
     hide_console(&mut cmd); // javaw.exe already has no console; this also covers a "java" from the PATH
     let mut child = cmd.spawn().map_err(|e| format!("Java n'a pas pu démarrer: {e}"))?;
 
-    let (tx, rx) = sync_channel::<String>(1024);
+    let (tx, rx) = channel::<String>();
     if let Some(out) = child.stdout.take() {
         let log = log.clone();
         std::thread::spawn(move || copy_lines(out, &log, Some(tx)));
@@ -197,7 +210,7 @@ pub fn launch(root: &Path, installed: &Installed, options: &LaunchOptions) -> Re
 }
 
 /// Copies the game's output to the log (raw bytes) and, for stdout, each line to the watcher.
-fn copy_lines(stream: impl Read, log: &Mutex<fs::File>, tx: Option<SyncSender<String>>) {
+fn copy_lines(stream: impl Read, log: &Mutex<fs::File>, tx: Option<Sender<String>>) {
     let mut reader = BufReader::new(stream);
     let mut line = Vec::new();
     loop {
@@ -210,7 +223,7 @@ fn copy_lines(stream: impl Read, log: &Mutex<fs::File>, tx: Option<SyncSender<St
                 }
                 if let Some(tx) = &tx {
                     let text = String::from_utf8_lossy(&line).trim_end_matches(['\r', '\n']).to_string();
-                    let _ = tx.try_send(text);
+                    let _ = tx.send(text); // fails only when nobody listens any more
                 }
             }
         }
@@ -299,6 +312,19 @@ mod tests {
         assert_eq!(args.last().map(String::as_str), Some("h:25570"));
         let args = build_args(root, &inst, &options(None)).unwrap();
         assert!(!args.iter().any(|a| a == "--quickPlayMultiplayer"));
+    }
+
+    #[test]
+    fn token_not_in_debug() {
+        let text = format!("{:?}", options(None));
+        assert!(text.contains("Steve") && !text.contains("tok\""), "{text}");
+    }
+
+    #[test]
+    fn missing_arguments_is_an_error() {
+        let inst = installed(json!({ "id": "x", "mainClass": "M", "assetIndex": { "id": "1" } }));
+        let err = build_args(Path::new("/r"), &inst, &options(None)).unwrap_err();
+        assert_eq!(err.to_string(), "Version Minecraft invalide: arguments manquants");
     }
 
     #[test]
