@@ -15,6 +15,7 @@ const presence = require('./presence');
 const gamestats = require('./gamestats');
 const control = require('./control');
 const discord = require('./discord');
+const bridge = require('./bridge');
 
 const config = require('../../launcher.config.json');
 // Version of the files actually running (they can come from an update, see src/bootstrap.js).
@@ -541,6 +542,15 @@ async function startupUpdate() {
 let startingUp = true; // the update window closes before the launcher window opens: don't quit then
 app.whenReady().then(async () => {
   if (await startupUpdate()) return;
+  // From 2.0.0 the launcher is a Rust program: this Electron copy replaces itself with it (bridge.js).
+  // On any failure it carries on as before and tries again at a later start.
+  const migrated = await bridge
+    .maybeMigrate({ version: VERSION, repo: config.updateRepo, loadSettings, saveSettings, createWindow: createUpdateWindow })
+    .catch((err) => {
+      console.warn(`Passage au nouveau launcher impossible: ${err.message}`);
+      return false;
+    });
+  if (migrated) return;
   createWindow();
   startingUp = false;
   // First 5 minutes after opening (the startup already installed what was out), then every 8 minutes.
