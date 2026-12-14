@@ -19,27 +19,50 @@ pub struct Players {
     pub list: Vec<String>,
 }
 
-/// Same shape as the JS result: { online, players, version, motd, tried } or { online: false, reason, tried }.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+/// Same shape as the JS result: { online, players, version, motd, tried } or { online: false, code, reason, tried }.
+/// `version` and `motd` are always written when online (even empty, like the JS), never when offline.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ServerStatus {
     pub online: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub players: Option<Players>,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub version: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub motd: String,
-    /// Milliseconds between the status request and the full answer.
-    #[serde(rename = "latencyMs", skip_serializing_if = "Option::is_none")]
+    /// Milliseconds between the status request and the full answer (serialized as "latencyMs").
     pub latency_ms: Option<u64>,
     /// Failure code (ENOTFOUND, ECONNREFUSED, timeout, invalid...).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
     /// Why the server didn't answer, in French.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// The "host:port" actually contacted, " (via SRV)" when a SRV record gave it.
     pub tried: String,
+}
+
+impl Serialize for ServerStatus {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("online", &self.online)?;
+        if let Some(players) = &self.players {
+            map.serialize_entry("players", players)?;
+        }
+        if self.online || !self.version.is_empty() {
+            map.serialize_entry("version", &self.version)?;
+        }
+        if self.online || !self.motd.is_empty() {
+            map.serialize_entry("motd", &self.motd)?;
+        }
+        if let Some(latency) = self.latency_ms {
+            map.serialize_entry("latencyMs", &latency)?;
+        }
+        if let Some(code) = &self.code {
+            map.serialize_entry("code", code)?;
+        }
+        if let Some(reason) = &self.reason {
+            map.serialize_entry("reason", reason)?;
+        }
+        map.serialize_entry("tried", &self.tried)?;
+        map.end()
+    }
 }
 
 impl ServerStatus {
@@ -204,21 +227,74 @@ pub fn reason(code: &str) -> String {
 // Same codes as Node, so the same REASONS apply.
 fn io_code(err: &io::Error) -> String {
     use io::ErrorKind::*;
-    match err.kind() {
-        ConnectionRefused => "ECONNREFUSED",
-        ConnectionReset | ConnectionAborted | UnexpectedEof | BrokenPipe => "ECONNRESET",
-        HostUnreachable => "EHOSTUNREACH",
-        NetworkUnreachable => "ENETUNREACH",
-        TimedOut | WouldBlock => "timeout",
-        _ => return format!("{:?}", err.kind()),
+    let known = match err.kind() {
+        ConnectionRefused => Some("ECONNREFUSED"),
+        ConnectionReset | ConnectionAborted | UnexpectedEof | BrokenPipe => Some("ECONNRESET"),
+        HostUnreachable => Some("EHOSTUNREACH"),
+        NetworkUnreachable => Some("ENETUNREACH"),
+        TimedOut | WouldBlock => Some("timeout"),
+        _ => None,
+    };
+    if let Some(code) = known.or_else(|| err.raw_os_error().and_then(errno_name)) {
+        return code.to_string();
     }
-    .to_string()
+    // No OS code: the closest errno name for the kind, like Node's err.code.
+    match err.kind() {
+        PermissionDenied => "EACCES".to_string(),
+        AddrNotAvailable => "EADDRNOTAVAIL".to_string(),
+        AddrInUse => "EADDRINUSE".to_string(),
+        other => match err.raw_os_error() {
+            Some(n) => format!("errno {n}"),
+            None => format!("{other:?}"),
+        },
+    }
+}
+
+/// The errno name Node (libuv) gives an OS error number. On Windows libuv turns WSA codes into the same names.
+fn errno_name(code: i32) -> Option<&'static str> {
+    #[cfg(windows)]
+    let table: &[(i32, &str)] = &[
+        (10013, "EACCES"),
+        (10048, "EADDRINUSE"),
+        (10049, "EADDRNOTAVAIL"),
+        (10050, "ENETDOWN"),
+        (10051, "ENETUNREACH"),
+        (10053, "ECONNABORTED"),
+        (10054, "ECONNRESET"),
+        (10060, "ETIMEDOUT"),
+        (10061, "ECONNREFUSED"),
+        (10064, "EHOSTDOWN"),
+        (10065, "EHOSTUNREACH"),
+        (10055, "ENOBUFS"),
+        (232, "EPIPE"),
+        (5, "EACCES"),
+    ];
+    #[cfg(not(windows))]
+    let table: &[(i32, &str)] = &[
+        (1, "EPERM"),
+        (13, "EACCES"),
+        (32, "EPIPE"),
+        (98, "EADDRINUSE"),
+        (99, "EADDRNOTAVAIL"),
+        (100, "ENETDOWN"),
+        (101, "ENETUNREACH"),
+        (103, "ECONNABORTED"),
+        (104, "ECONNRESET"),
+        (105, "ENOBUFS"),
+        (110, "ETIMEDOUT"),
+        (111, "ECONNREFUSED"),
+        (112, "EHOSTDOWN"),
+        (113, "EHOSTUNREACH"),
+    ];
+    table.iter().find(|(n, _)| *n == code).map(|(_, name)| *name)
 }
 
 // Name lookup failures: "not found" or "try again later".
 fn lookup_code(err: &io::Error) -> &'static str {
-    // WSATRY_AGAIN on Windows; EAI_AGAIN's message on Linux (getaddrinfo errors carry no OS code).
-    if err.raw_os_error() == Some(11002) || err.to_string().contains("Temporary failure") {
+    // WSATRY_AGAIN on Windows; EAI_AGAIN's message elsewhere (getaddrinfo errors carry no OS code).
+    // The text differs between C libraries ("Temporary failure...", "temporary failure...", "Try again").
+    let text = err.to_string().to_lowercase();
+    if err.raw_os_error() == Some(11002) || text.contains("temporary failure") || text.contains("try again") {
         "EAI_AGAIN"
     } else {
         "ENOTFOUND"
@@ -247,28 +323,66 @@ pub fn ping_server(host: &str, port: u16, options: &PingOptions) -> ServerStatus
     result
 }
 
+/// Shortest connect attempt given to an address when several share the time left (Node's is 250 ms).
+const MIN_ATTEMPT: Duration = Duration::from_millis(250);
+
+/// One try. Like the JS `limit` timer, 2×timeout covers everything: name lookup, connecting and reading.
 fn ping_address(host: &str, port: u16, timeout: Duration, request: &[u8]) -> ServerStatus {
-    let addrs: Vec<SocketAddr> = match (host, port).to_socket_addrs() {
-        Ok(a) => a.collect(),
-        Err(e) => return ServerStatus::failed(lookup_code(&e)),
+    let deadline = Instant::now() + timeout * 2;
+    let addrs = match lookup(host, port, deadline) {
+        Ok(a) => a,
+        Err(code) => return ServerStatus::failed(code),
     };
     if addrs.is_empty() {
         return ServerStatus::failed("ENOTFOUND");
     }
     let mut last = ServerStatus::failed("ECONNREFUSED");
-    for addr in addrs {
-        match TcpStream::connect_timeout(&addr, timeout) {
-            Ok(stream) => return exchange(stream, timeout, request),
+    let count = addrs.len();
+    for (i, addr) in addrs.into_iter().enumerate() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return ServerStatus::failed("timeout");
+        }
+        // A silent address (often IPv6) must leave time for the next ones: share what is left between them.
+        let remaining = (count - i) as u32;
+        let attempt = if remaining > 1 { (left / remaining).max(MIN_ATTEMPT).min(left) } else { left };
+        match TcpStream::connect_timeout(&addr, attempt.min(timeout).max(Duration::from_millis(1))) {
+            Ok(stream) => return exchange(stream, timeout, deadline, request),
             Err(e) => last = ServerStatus::failed(&io_code(&e)),
         }
     }
     last
 }
 
-fn exchange(mut stream: TcpStream, timeout: Duration, request: &[u8]) -> ServerStatus {
-    // Never waits longer than that, even if the server sends a few bytes now and then.
-    let deadline = Instant::now() + timeout * 2;
-    let _ = stream.set_write_timeout(Some(timeout));
+/// The system lookup has no time limit of its own: it runs on a helper thread and is abandoned at the deadline.
+fn lookup(host: &str, port: u16, deadline: Instant) -> Result<Vec<SocketAddr>, &'static str> {
+    // IP addresses need no lookup (and no thread).
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Ok(vec![SocketAddr::new(ip, port)]);
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let name = host.to_string();
+    let spawned = std::thread::Builder::new().name("status-lookup".into()).spawn(move || {
+        let result = (name.as_str(), port).to_socket_addrs().map(|a| a.collect::<Vec<_>>()).map_err(|e| lookup_code(&e));
+        let _ = tx.send(result);
+    });
+    if spawned.is_err() {
+        return (host, port).to_socket_addrs().map(|a| a.collect()).map_err(|e| lookup_code(&e));
+    }
+    match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(result) => result,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err("timeout"),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err("ENOTFOUND"),
+    }
+}
+
+fn exchange(mut stream: TcpStream, timeout: Duration, deadline: Instant, request: &[u8]) -> ServerStatus {
+    // `deadline`: never waits longer than that, even if the server sends a few bytes now and then.
+    let write_left = deadline.saturating_duration_since(Instant::now());
+    if write_left.is_zero() {
+        return ServerStatus::failed("timeout");
+    }
+    let _ = stream.set_write_timeout(Some(write_left.min(timeout)));
     if let Err(e) = stream.write_all(request) {
         return ServerStatus::failed(&io_code(&e));
     }
@@ -490,8 +604,10 @@ pub mod dns {
         }
     }
 
-    /// The SRV records of an answer to query `id`. None when the answer is broken or not for us.
-    pub fn parse_srv_response(msg: &[u8], id: u16) -> Option<Vec<SrvRecord>> {
+    /// The SRV records of an answer to the SRV query `id` for `name`. None when the answer is broken or not for us
+    /// (other id, or a question other than the one asked). An empty list: this server has nothing usable
+    /// (error code, or a truncated answer, which would need TCP: the next server is asked instead).
+    pub fn parse_srv_response(msg: &[u8], id: u16, name: &str) -> Option<Vec<SrvRecord>> {
         if u16_at(msg, 0)? != id {
             return None;
         }
@@ -499,15 +615,24 @@ pub mod dns {
         if flags & 0x8000 == 0 {
             return None; // not a response
         }
+        let qdcount = u16_at(msg, 4)?;
+        let ancount = u16_at(msg, 6)?;
+        // The answer must repeat our question: one question, same name (any case), SRV, IN.
+        if qdcount != 1 {
+            return None;
+        }
+        let (qname, after) = read_name(msg, 12)?;
+        let asked = name.strip_suffix('.').unwrap_or(name);
+        if !qname.eq_ignore_ascii_case(asked) || u16_at(msg, after)? != TYPE_SRV || u16_at(msg, after + 2)? != CLASS_IN {
+            return None;
+        }
+        if flags & 0x0200 != 0 {
+            return Some(Vec::new()); // TC: truncated
+        }
         if flags & 0x000f != 0 {
             return Some(Vec::new()); // NXDOMAIN, SERVFAIL...: no record from this server
         }
-        let qdcount = u16_at(msg, 4)?;
-        let ancount = u16_at(msg, 6)?;
-        let mut at = 12;
-        for _ in 0..qdcount {
-            at = read_name(msg, at)?.1 + 4;
-        }
+        let mut at = after + 4;
         let mut records = Vec::new();
         for _ in 0..ancount {
             at = read_name(msg, at)?.1;
@@ -552,7 +677,7 @@ pub mod dns {
             if from.ip() != server.ip() {
                 continue;
             }
-            if let Some(records) = parse_srv_response(&buf[..n], id) {
+            if let Some(records) = parse_srv_response(&buf[..n], id, name) {
                 return Some(records);
             }
         }
@@ -642,9 +767,45 @@ mod tests {
     }
 
     #[test]
+    fn error_codes_are_node_names() {
+        assert_eq!(io_code(&io::Error::from(io::ErrorKind::ConnectionRefused)), "ECONNREFUSED");
+        assert_eq!(io_code(&io::Error::from(io::ErrorKind::TimedOut)), "timeout");
+        assert_eq!(io_code(&io::Error::from(io::ErrorKind::PermissionDenied)), "EACCES");
+        assert_eq!(io_code(&io::Error::from(io::ErrorKind::AddrNotAvailable)), "EADDRNOTAVAIL");
+        #[cfg(not(windows))]
+        {
+            assert_eq!(io_code(&io::Error::from_raw_os_error(13)), "EACCES");
+            assert_eq!(io_code(&io::Error::from_raw_os_error(99)), "EADDRNOTAVAIL");
+            assert_eq!(io_code(&io::Error::from_raw_os_error(111)), "ECONNREFUSED");
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(io_code(&io::Error::from_raw_os_error(10013)), "EACCES");
+            assert_eq!(io_code(&io::Error::from_raw_os_error(10049)), "EADDRNOTAVAIL");
+        }
+        let again = |m: &str| lookup_code(&io::Error::other(m.to_string()));
+        assert_eq!(again("failed to lookup address information: Temporary failure in name resolution"), "EAI_AGAIN");
+        assert_eq!(again("failed to lookup address information: temporary failure in name resolution"), "EAI_AGAIN");
+        assert_eq!(again("failed to lookup address information: Name or service not known"), "ENOTFOUND");
+    }
+
+    #[test]
+    fn json_shape_matches_the_js() {
+        let online = ServerStatus { online: true, tried: "a:1".into(), ..Default::default() };
+        let v = serde_json::to_value(&online).unwrap();
+        assert_eq!(v["version"], "");
+        assert_eq!(v["motd"], "");
+        let offline = ServerStatus { code: Some("timeout".into()), reason: Some("r".into()), tried: "a:1".into(), ..Default::default() };
+        let v = serde_json::to_value(&offline).unwrap();
+        assert_eq!(v, serde_json::json!({ "online": false, "code": "timeout", "reason": "r", "tried": "a:1" }));
+        let with_latency = ServerStatus { latency_ms: Some(12), ..online };
+        assert_eq!(serde_json::to_value(&with_latency).unwrap()["latencyMs"], 12);
+    }
+
+    #[test]
     fn srv_is_skipped_for_ip_and_custom_port() {
         assert_eq!(resolve_address("127.0.0.1", 25565), Target { host: "127.0.0.1".into(), port: 25565, srv: false });
-        assert_eq!(resolve_address("::1", 25565).srv, false);
+        assert!(!resolve_address("::1", 25565).srv);
         assert_eq!(resolve_address("example.com", 25566), Target { host: "example.com".into(), port: 25566, srv: false });
     }
 
@@ -695,7 +856,7 @@ mod tests {
     #[test]
     fn dns_srv_answer_parsing() {
         let msg = srv_fixture(0x1234);
-        let records = dns::parse_srv_response(&msg, 0x1234).unwrap();
+        let records = dns::parse_srv_response(&msg, 0x1234, "_minecraft._tcp.play.ex.net").unwrap();
         assert_eq!(
             records,
             vec![
@@ -704,12 +865,23 @@ mod tests {
             ]
         );
         assert_eq!(best(records).unwrap().target, "node2.tunnel.gg");
-        assert_eq!(dns::parse_srv_response(&msg, 0x9999), None);
-        assert_eq!(dns::parse_srv_response(&msg[..msg.len() - 3], 0x1234), None);
+        assert_eq!(dns::parse_srv_response(&msg, 0x9999, "_minecraft._tcp.play.ex.net"), None);
+        assert_eq!(dns::parse_srv_response(&msg[..msg.len() - 3], 0x1234, "_minecraft._tcp.play.ex.net"), None);
         let mut nx = dns::build_query(7, "a.b", 33).unwrap();
         nx[2] = 0x81;
         nx[3] = 0x83;
-        assert_eq!(dns::parse_srv_response(&nx, 7), Some(vec![]));
+        assert_eq!(dns::parse_srv_response(&nx, 7, "a.b"), Some(vec![]));
+        // The question must be ours: name (any case, trailing dot allowed), type and class.
+        assert!(dns::parse_srv_response(&msg, 0x1234, "_Minecraft._TCP.Play.Ex.Net.").is_some());
+        assert_eq!(dns::parse_srv_response(&msg, 0x1234, "_minecraft._tcp.other.net"), None);
+        let mut wrong_type = msg.clone();
+        let qtype_at = 12 + "_minecraft._tcp.play.ex.net".len() + 2;
+        wrong_type[qtype_at + 1] = 1; // A instead of SRV
+        assert_eq!(dns::parse_srv_response(&wrong_type, 0x1234, "_minecraft._tcp.play.ex.net"), None);
+        // Truncated (TC): nothing from this server, ask the next one.
+        let mut tc = msg.clone();
+        tc[2] |= 0x02;
+        assert_eq!(dns::parse_srv_response(&tc, 0x1234, "_minecraft._tcp.play.ex.net"), Some(vec![]));
         // A pointer to itself must not loop forever.
         assert_eq!(dns::read_name(&[0xc0, 0x00], 0), None);
     }
@@ -822,6 +994,42 @@ mod tests {
         let status = ping_address("127.0.0.1", port, Duration::from_millis(200), &status_request("x", 1, 1));
         assert_eq!(status.code.as_deref(), Some("timeout"));
         drop(listener);
+    }
+
+    #[test]
+    fn overall_limit_holds_against_a_trickling_server() {
+        // A byte every 100 ms never trips the silence timeout (300 ms): only the 2×timeout limit ends the try.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                // A 127-byte packet (id 0, 125-byte JSON) whose JSON comes one byte every 100 ms.
+                let _ = s.write_all(&[0x7f, 0x00, 0x7d, b'{']);
+                for _ in 0..40 {
+                    std::thread::sleep(Duration::from_millis(100));
+                    if s.write_all(b" ").is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        let started = Instant::now();
+        let status = ping_address("127.0.0.1", port, Duration::from_millis(300), &status_request("x", 1, 1));
+        let took = started.elapsed();
+        assert_eq!(status.code.as_deref(), Some("timeout"));
+        assert!(took >= Duration::from_millis(550) && took < Duration::from_millis(900), "{took:?}");
+    }
+
+    #[test]
+    fn lookup_respects_the_deadline() {
+        assert_eq!(lookup("127.0.0.1", 5, Instant::now()), Ok(vec!["127.0.0.1:5".parse().unwrap()]));
+        // A deadline already passed: no waiting for the system resolver.
+        let started = Instant::now();
+        let r = lookup("localhost", 5, Instant::now());
+        assert!(started.elapsed() < Duration::from_millis(500));
+        assert!(r.is_ok() || r == Err("timeout"), "{r:?}");
+        let status = ping_address("localhost", 1, Duration::from_millis(500), &status_request("x", 1, 1));
+        assert!(!status.online);
     }
 
     #[test]

@@ -16,6 +16,9 @@ pub const CLIENT_ID: &str = "1570189924924264498"; // Discord Developer Portal >
 pub const LARGE_IMAGE: &str = "https://raw.githubusercontent.com/tigamer20/launcher_mdcq/main/build/icon.png";
 const RETRY: Duration = Duration::from_secs(20); // Discord started after the launcher: try again regularly
 const POLL: Duration = Duration::from_millis(200);
+/// stop() waits this long for the thread, then leaves it behind: a write stuck on a hung Discord must not hang the
+/// launcher's exit (a Windows pipe write has no time limit).
+const STOP_WAIT: Duration = Duration::from_secs(2);
 // Discord's own messages are small; a huge length means a broken stream.
 const MAX_FRAME: usize = 1024 * 1024;
 
@@ -49,8 +52,11 @@ enum Cmd {
 #[derive(Clone)]
 pub struct Discord {
     tx: Sender<Cmd>,
-    thread: Arc<Mutex<Option<JoinHandle<()>>>>,
+    /// The thread, and a channel that closes when it ends.
+    thread: Arc<Mutex<Option<Thread>>>,
 }
+
+type Thread = (JoinHandle<()>, Receiver<()>);
 
 impl Discord {
     pub fn start() -> Discord {
@@ -59,7 +65,16 @@ impl Discord {
 
     fn start_with(paths: Box<dyn Fn() -> Vec<PathBuf> + Send>) -> Discord {
         let (tx, rx) = mpsc::channel();
-        let thread = std::thread::Builder::new().name("discord".into()).spawn(move || Worker::new(paths).run(rx)).ok();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let thread = std::thread::Builder::new()
+            .name("discord".into())
+            .spawn(move || {
+                // Dropped when the thread ends, even on a panic.
+                let _done = done_tx;
+                Worker::new(paths).run(rx);
+            })
+            .ok()
+            .map(|handle| (handle, done_rx));
         Discord { tx, thread: Arc::new(Mutex::new(thread)) }
     }
 
@@ -74,11 +89,17 @@ impl Discord {
     }
 
     /// Closes the connection (Discord then removes the status) and ends the thread.
+    /// Waits at most STOP_WAIT: a thread stuck writing to a hung Discord is left behind (it dies with the process).
     pub fn stop(&self) {
         let _ = self.tx.send(Cmd::Stop);
-        let handle = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(handle) = handle {
-            let _ = handle.join();
+        let thread = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some((handle, done)) = thread {
+            match done.recv_timeout(STOP_WAIT) {
+                Err(RecvTimeoutError::Timeout) => drop(handle), // detached
+                _ => {
+                    let _ = handle.join();
+                }
+            }
         }
     }
 }
@@ -518,5 +539,94 @@ mod tests {
         assert_eq!(s.read_to_end(&mut rest).unwrap(), 0);
         discord.stop();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(windows))]
+    fn test_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("atm-discord-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[cfg(not(windows))]
+    fn handshake(listener: &std::os::unix::net::UnixListener) -> std::os::unix::net::UnixStream {
+        let (mut s, _) = listener.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        assert_eq!(read_frame(&mut s).0, op::HANDSHAKE);
+        s.write_all(&encode(op::FRAME, &json!({ "cmd": "DISPATCH", "evt": "READY" }))).unwrap();
+        s
+    }
+
+    // CLOSE from Discord (e.g. wrong application id): disconnects and stays quiet, no retry.
+    #[cfg(not(windows))]
+    #[test]
+    fn close_frame_disconnects_quietly() {
+        let dir = test_dir("close");
+        let path = dir.join("discord-ipc-0");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let candidates = vec![path.clone()];
+        let discord = Discord::start_with(Box::new(move || candidates.clone()));
+        discord.set_status(StatusInfo { details: Some("x".into()), ..Default::default() });
+        let mut s = handshake(&listener);
+        assert_eq!(read_frame(&mut s).0, op::FRAME);
+        s.write_all(&encode(op::CLOSE, &json!({ "code": 4000, "message": "Invalid Client ID" }))).unwrap();
+        let mut rest = Vec::new();
+        assert_eq!(s.read_to_end(&mut rest).unwrap(), 0);
+        discord.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Discord restarted: the worker reconnects (shortened retry here) and sends the last status again.
+    #[cfg(not(windows))]
+    #[test]
+    fn reconnects_and_sends_the_status_again() {
+        let dir = test_dir("reconnect");
+        let path = dir.join("discord-ipc-0");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut worker = Worker::new(Box::new(move || vec![path.clone()]));
+        let thread = std::thread::spawn(move || {
+            worker.activity = Some(activity(&StatusInfo { details: Some("Saison 3".into()), ..Default::default() }));
+            worker.connect();
+            // Drive the worker by hand so the 20 s retry can be skipped.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if rx.try_recv().is_ok() {
+                    break;
+                }
+                worker.read();
+                if worker.conn.is_none() {
+                    worker.connect_at = None;
+                    worker.connect();
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let mut s = handshake(&listener);
+        assert_eq!(read_frame(&mut s).1["args"]["activity"]["details"], "Saison 3");
+        drop(s); // Discord quits
+        let mut s = handshake(&listener);
+        assert_eq!(read_frame(&mut s).1["args"]["activity"]["details"], "Saison 3");
+        tx.send(()).unwrap();
+        thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // stop() returns even when the thread is stuck (as in a pipe write to a hung Discord; here a long sleep).
+    #[cfg(not(windows))]
+    #[test]
+    fn stop_does_not_hang_on_a_stuck_thread() {
+        let (tx, _rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let handle = std::thread::spawn(move || {
+            let _done = done_tx;
+            std::thread::sleep(Duration::from_secs(30));
+        });
+        let discord = Discord { tx, thread: Arc::new(Mutex::new(Some((handle, done_rx)))) };
+        let started = Instant::now();
+        discord.stop();
+        let took = started.elapsed();
+        assert!(took >= STOP_WAIT && took < STOP_WAIT + Duration::from_secs(1), "{took:?}");
     }
 }
