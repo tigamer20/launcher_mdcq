@@ -3,6 +3,7 @@
 
 mod config;
 mod control;
+mod discord;
 mod download;
 mod events;
 mod http;
@@ -10,6 +11,7 @@ mod paths;
 mod progress;
 mod semver;
 mod settings;
+mod status;
 mod unzip;
 
 fn main() {
