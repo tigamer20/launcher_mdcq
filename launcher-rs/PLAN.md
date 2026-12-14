@@ -50,7 +50,7 @@ release** `[dev_update] [2.0.0] ...` once everything works and the owner says go
   - `rs/modpack-fix`: pack.rs (manifest types), modpack.rs, sync.rs, delete_modpack.
   - `rs/net-fix`: status.rs (SLP + SRV), discord.rs (IPC).
   - `rs/presence-fix`: presence.rs, gamestats.rs, api.rs (news, gallery cache, beta check...).
-  - `rs/updater` / `rs/updater-fix` (if present): updater.rs (GitHub releases, self-update swap), install.rs
+  - `rs/updater` (NOT reviewed-fixed: apply `UPDATER-REVIEW.md` findings first): updater.rs (GitHub releases, self-update swap), install.rs
     (Windows self-install, shortcuts, uninstall key), migrate.rs (`--migrated` cleanup, `--updated`).
 - `rs/bridge-fix`: Electron bridge (`src/main/bridge.js`, wired in main.js, `tools/test-bridge.js` 32/32) and
   release.yml (Rust jobs, `tools/rust-version.js`, `tools/pe-imports.js`). Based on main; merge into
