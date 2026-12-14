@@ -1,0 +1,259 @@
+<title>Nouveau look du launcher</title>
+<meta name="claude:search" content="Proposition de refonte complète de l'expérience et de l'interface du launcher ATM réécrit en Rust : principes, parcours du joueur (première ouverture, jeu quotidien, mise à jour, en jeu, problème) et maquettes des écrans Accueil en direct, Bienvenue, Mon profil, mode compact en jeu et réparation. Interface sombre avec accent vert herbe.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0b0c0f;--s1:#14161b;--s2:#1b1e25;--s3:#252933;--line:rgba(255,255,255,.07);--ink:#eef0f4;--mut:#8e95a3;--go:#3ddc84;--go2:#1fa45a;--amb:#ffb347;--red:#ff5d5d;--sky:#7cc4ff}
+*{box-sizing:border-box;min-width:0;margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 "Outfit","Segoe UI",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px));max-width:1320px;margin:auto}
+h1{font-size:clamp(34px,5.4vw,52px);line-height:1.05;font-weight:800;letter-spacing:-1px}
+h2{font-size:28px;line-height:1.1;margin:56px 0 8px;font-weight:700}
+h3{font-size:19px;margin-bottom:4px}
+.lead{color:#b9bfcc;max-width:66ch;margin-top:12px;font-size:18px}
+.mut{color:var(--mut)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:14px;margin-top:16px}
+.card{background:var(--s1);border:1px solid var(--line);border-radius:16px;padding:18px}
+.card p{color:var(--mut);font-size:15px}
+.card b.n{display:inline-grid;place-items:center;width:30px;height:30px;border-radius:9px;background:rgba(61,220,132,.14);color:var(--go);font-size:15px;margin-bottom:10px}
+/* flows */
+.flow{display:flex;flex-direction:column;gap:12px;margin-top:16px}
+.fl{background:var(--s1);border:1px solid var(--line);border-radius:16px;padding:16px 18px}
+.fl h3{display:flex;gap:10px;align-items:center}
+.fl h3 small{font-size:13px;color:var(--mut);font-weight:400}
+.steps{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;align-items:center}
+.st{padding:7px 12px;border-radius:10px;background:var(--s2);font-size:14px}
+.st.k{background:rgba(61,220,132,.16);color:#b6f5d1}
+.st.o{background:rgba(255,179,71,.14);color:#ffd9a3}
+.ar{color:#4a505d}
+.was{font-size:13px;color:var(--mut);margin-top:8px}
+.was s{color:#6d7380}
+/* window */
+.frame{position:relative;width:100%;aspect-ratio:1000/620;margin-top:16px;border-radius:14px;overflow:hidden;box-shadow:0 30px 80px rgba(0,0,0,.6),0 0 0 1px var(--line)}
+.w{position:absolute;left:0;top:0;width:1000px;height:620px;transform-origin:0 0;overflow:hidden;font-size:14px;background:var(--bg);display:grid;grid-template-rows:42px 1fr}
+.tb{display:flex;align-items:center;gap:22px;padding:0 0 0 18px;border-bottom:1px solid var(--line);background:#0e1013}
+.mk{display:flex;align-items:center;gap:9px;font-weight:700}
+.mk i{width:22px;height:22px;border-radius:6px;background:linear-gradient(135deg,var(--go),var(--go2));display:grid;place-items:center;font-style:normal;color:#06240f;font-size:12px;font-weight:800}
+.nav{display:flex;gap:4px;height:100%}
+.nav span{display:flex;align-items:center;padding:0 12px;color:var(--mut);font-weight:500;position:relative}
+.nav span.on{color:#fff}.nav span.on::after{content:"";position:absolute;left:12px;right:12px;bottom:-1px;height:2px;border-radius:2px;background:var(--go)}
+.tb .x{margin-left:auto;display:flex;color:var(--mut)}.tb .x span{width:44px;text-align:center}
+.me{display:flex;align-items:center;gap:8px;color:#cfd3dc;font-size:13px;margin-left:auto}
+.me i{width:24px;height:24px;border-radius:7px;background:linear-gradient(#6b4423 0 34%,#d9a878 34%)}
+.body{display:grid;grid-template-columns:1fr 330px;gap:18px;padding:18px 20px;min-height:0}
+.col{display:flex;flex-direction:column;gap:14px;min-height:0}
+.pnl{background:var(--s1);border:1px solid var(--line);border-radius:16px;padding:14px 16px}
+.lbl{font-size:12px;color:var(--mut);font-weight:600;margin-bottom:8px;display:flex;justify-content:space-between}
+/* hero action */
+.act{position:relative;border-radius:18px;padding:20px 22px;background:radial-gradient(120% 140% at 0 0,#1d3a2b 0,#14161b 55%);border:1px solid rgba(61,220,132,.25);display:grid;grid-template-columns:1fr auto;gap:18px;align-items:center;overflow:hidden}
+.act .k{font-size:12px;color:#9fe8bf;font-weight:600}
+.act .t{font-size:34px;font-weight:800;line-height:1.05;margin-top:2px}
+.act .d{color:#b9c2cf;font-size:14px;margin-top:6px}
+.chips{display:flex;gap:6px;margin-top:10px;flex-wrap:wrap}
+.chip{font-size:12px;padding:3px 10px;border-radius:99px;background:rgba(255,255,255,.07);color:#cfd3dc}
+.big{height:64px;min-width:220px;padding:0 28px;border-radius:16px;background:linear-gradient(180deg,#4ff095,var(--go2));color:#04210f;display:flex;align-items:center;justify-content:center;gap:10px;font-weight:800;font-size:22px;letter-spacing:1px;box-shadow:0 12px 30px rgba(61,220,132,.3),inset 0 -4px 0 rgba(0,0,0,.18)}
+.big svg{width:20px;height:20px;fill:currentColor}
+.big.prep{background:var(--s3);color:#dfe3ea;box-shadow:none;flex-direction:column;gap:6px;font-size:15px;letter-spacing:0;font-weight:700}
+.pb{height:6px;width:180px;border-radius:9px;background:rgba(255,255,255,.1);overflow:hidden}.pb i{display:block;height:100%;background:var(--go);border-radius:9px}
+.sub{font-size:12px;color:var(--mut);margin-top:8px;text-align:center}
+/* who */
+.who{display:flex;gap:10px;flex-wrap:wrap}
+.p{display:flex;align-items:center;gap:8px;padding:6px 10px 6px 6px;border-radius:12px;background:var(--s2)}
+.p i{width:30px;height:30px;border-radius:8px}
+.p b{display:block;font-size:13px}.p small{display:block;color:var(--mut);font-size:11px;line-height:1.2}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--go);display:inline-block;margin-right:6px;box-shadow:0 0 0 3px rgba(61,220,132,.2)}
+/* feed */
+.feed{display:flex;flex-direction:column;gap:2px;overflow:hidden}
+.fi{display:grid;grid-template-columns:30px 1fr auto;gap:10px;align-items:center;padding:8px 6px;border-radius:10px}
+.fi:nth-child(odd){background:rgba(255,255,255,.02)}
+.fi .ic{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;font-size:14px;font-weight:700}
+.fi .t{font-size:13px;color:#d9dde5}.fi .t b{color:#fff}
+.fi time{font-size:11px;color:var(--mut)}
+.ic.a{background:rgba(255,179,71,.15);color:var(--amb)}.ic.d{background:rgba(255,93,93,.14);color:var(--red)}.ic.n{background:rgba(124,196,255,.14);color:var(--sky)}.ic.j{background:rgba(61,220,132,.14);color:var(--go)}
+.ev{border-radius:16px;padding:14px 16px;background:linear-gradient(135deg,#2a2140,#14161b 70%);border:1px solid rgba(160,130,255,.25)}
+.ev b{font-size:16px;display:block}.ev .cd{display:flex;gap:8px;margin-top:10px}
+.ev .cd span{background:rgba(0,0,0,.3);border-radius:10px;padding:6px 10px;text-align:center;font-size:11px;color:var(--mut)}.ev .cd span b{font-size:18px;color:#fff}
+.ph{height:118px;border-radius:12px;background:linear-gradient(180deg,#26385c,#c58f6b 62%,#2a1d1d 63%);position:relative;overflow:hidden}
+.ph span{position:absolute;left:8px;bottom:8px;font-size:11px;padding:3px 8px;border-radius:99px;background:rgba(0,0,0,.5)}
+/* onboarding */
+.ob{display:grid;grid-template-columns:1fr 1fr;min-height:0}
+.ob .l{padding:46px 44px;display:flex;flex-direction:column;gap:16px}
+.ob .t{font-size:44px;font-weight:800;line-height:1.02;letter-spacing:-1px}
+.ob .r{background:radial-gradient(80% 70% at 60% 40%,#1d3a2b,#0b0c0f 70%);position:relative;display:grid;place-items:center}
+.prog3{display:flex;gap:8px}.prog3 i{height:4px;flex:1;border-radius:4px;background:var(--s3)}.prog3 i.on{background:var(--go)}
+.ms{display:flex;align-items:center;gap:12px;height:56px;padding:0 22px;border-radius:14px;background:#fff;color:#1b1b1b;font-weight:700;width:fit-content}
+.ms i{width:18px;height:18px;background:conic-gradient(#f25022 0 25%,#7fba00 0 50%,#00a4ef 0 75%,#ffb900 0)}
+.chk{display:flex;flex-direction:column;gap:8px;font-size:14px;color:#c9ced8}
+.chk span::before{content:"✓";color:var(--go);margin-right:8px;font-weight:700}
+.cube{width:190px;height:190px;position:relative}
+.cube i{position:absolute;width:110px;height:110px;left:40px;top:40px;border-radius:14px;background:linear-gradient(135deg,#4ff095,#167f45);transform:rotate(45deg) skew(-8deg,-8deg);box-shadow:0 40px 60px rgba(61,220,132,.25)}
+/* profile */
+.prof{display:grid;grid-template-columns:260px 1fr;gap:18px;padding:18px 20px;min-height:0}
+.id{display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center}
+.skin{width:110px;height:200px;position:relative}
+.skin .h{position:absolute;left:30px;top:0;width:50px;height:50px;background:linear-gradient(#6b4423 0 38%,#d9a878 38%)}
+.skin .b{position:absolute;left:25px;top:50px;width:60px;height:76px;background:#2f8fd8}
+.skin .a1,.skin .a2{position:absolute;top:50px;width:22px;height:76px;background:#d9a878}.skin .a1{left:3px}.skin .a2{right:3px}
+.skin .l1,.skin .l2{position:absolute;top:126px;width:30px;height:72px;background:#3a3f9a}.skin .l1{left:25px}.skin .l2{left:55px}
+.kp{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.kp div{background:var(--s1);border:1px solid var(--line);border-radius:14px;padding:14px}
+.kp b{display:block;font-size:28px;font-weight:800;line-height:1.1}.kp small{color:var(--mut);font-size:12px}
+.rank{display:flex;flex-direction:column;gap:6px}
+.rk{display:grid;grid-template-columns:22px 1fr 100px;gap:10px;align-items:center;font-size:13px}
+.rk .bar{height:8px;border-radius:9px;background:var(--s3);overflow:hidden}.rk .bar i{display:block;height:100%;background:var(--go)}
+.rk.you{color:#b6f5d1;font-weight:600}
+/* mini */
+.mini-wrap{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;align-items:center;margin-top:16px}
+.mini{width:100%;max-width:360px;justify-self:center;background:var(--s1);border:1px solid var(--line);border-radius:18px;padding:16px;box-shadow:0 30px 60px rgba(0,0,0,.6)}
+.mini .top{display:flex;justify-content:space-between;align-items:center;font-size:13px;color:var(--mut)}
+.mini .tm{font-size:40px;font-weight:800;line-height:1;margin:10px 0 2px}
+.mini .row{display:flex;gap:8px;margin-top:12px}
+.mini .row span{flex:1;text-align:center;padding:9px;border-radius:10px;background:var(--s2);font-size:13px}
+.game{aspect-ratio:16/10;border-radius:14px;background:linear-gradient(#7fb6ff 0 45%,#4f9a3c 45% 52%,#7a5230 52%);position:relative;overflow:hidden;box-shadow:0 0 0 1px var(--line)}
+.game span{position:absolute;left:12px;top:10px;font-size:12px;background:rgba(0,0,0,.5);padding:3px 8px;border-radius:6px}
+/* problem */
+.prob{border-radius:18px;padding:20px 22px;background:linear-gradient(135deg,#3a1f1f,#14161b 65%);border:1px solid rgba(255,93,93,.3);display:grid;grid-template-columns:1fr auto;gap:16px;align-items:center}
+.prob .t{font-size:24px;font-weight:800}.prob p{color:#d6b9b9;font-size:14px;margin-top:4px}
+.btn2{height:48px;padding:0 20px;border-radius:12px;background:#fff;color:#1b1b1b;font-weight:700;display:grid;place-items:center}
+.btn3{height:48px;padding:0 18px;border-radius:12px;background:var(--s3);display:grid;place-items:center;font-weight:600}
+.cap{color:var(--mut);font-size:15px;margin-top:10px;max-width:80ch}
+.tbl{width:100%;border-collapse:collapse;margin-top:14px;font-size:15px}
+.tbl td,.tbl th{padding:10px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+.tbl th{color:var(--mut);font-weight:600;font-size:13px}
+.scroll{overflow-x:auto}
+.shot{display:block;width:100%;max-width:1000px;height:auto;border-radius:14px;box-shadow:0 0 0 1px var(--line),0 30px 60px rgba(0,0,0,.5);margin-top:16px}
+@media(max-width:700px){.mini-wrap{grid-template-columns:1fr}}
+</style>
+
+<div class="band">
+  <h1>Le launcher, repensé</h1>
+  <p class="lead">Aujourd'hui, le joueur doit comprendre des boutons (INSTALLER, JOUER EN SOLO, flèche), lire une ligne d'état et ouvrir des fenêtres. La nouvelle version fait le travail toute seule et montre ce qui se passe sur le serveur. Ouvrir le launcher doit donner envie de jouer, et jouer doit prendre un clic.</p>
+
+  <h2>Cinq principes</h2>
+  <div class="grid">
+    <div class="card"><b class="n">1</b><h3>Le launcher fait le travail</h3><p>Le modpack s'installe et se met à jour tout seul dès l'ouverture, en arrière-plan. Plus de bouton INSTALLER : quand tu arrives, c'est prêt.</p></div>
+    <div class="card"><b class="n">2</b><h3>Un seul gros bouton qui dit la suite</h3><p>Il change selon la situation : Se connecter, Préparation 62 %, JOUER, Réparer. Jamais de bouton grisé sans explication.</p></div>
+    <div class="card"><b class="n">3</b><h3>Le serveur est vivant</h3><p>L'accueil montre qui joue, en une ligne. Ce qui vient de se passer (progrès, morts, photos, événement) est dans Nouvelles.</p></div>
+    <div class="card"><b class="n">4</b><h3>C'est ton launcher</h3><p>Une page Moi avec ton temps de jeu, tes morts, tes progrès et ton rang, tirés de l'onglet Stats du site.</p></div>
+    <div class="card"><b class="n">5</b><h3>Les problèmes se réparent</h3><p>Une erreur devient une carte avec une action claire : Réessayer, Réparer les fichiers, Jouer en solo. Pas un message rouge qui disparaît.</p></div>
+  </div>
+
+  <h2>Les parcours du joueur</h2>
+  <div class="flow">
+    <div class="fl"><h3>Première ouverture <small>nouveau joueur</small></h3>
+      <div class="steps"><span class="st">Bienvenue</span><span class="ar">→</span><span class="st">Connexion Microsoft</span><span class="ar">→</span><span class="st k">Le téléchargement démarre tout seul</span><span class="ar">→</span><span class="st">Il visite l'accueil pendant ce temps</span><span class="ar">→</span><span class="st k">JOUER</span></div>
+      <p class="was">Avant : <s>ouvrir, trouver INSTALLER, attendre devant un panneau, se connecter, JOUER</s></p></div>
+    <div class="fl"><h3>Tous les jours <small>joueur habitué</small></h3>
+      <div class="steps"><span class="st">Ouvre le launcher</span><span class="ar">→</span><span class="st">Voit qui joue et ce qui s'est passé</span><span class="ar">→</span><span class="st k">JOUER (1 clic)</span></div></div>
+    <div class="fl"><h3>Jour de mise à jour du modpack</h3>
+      <div class="steps"><span class="st">Ouvre le launcher</span><span class="ar">→</span><span class="st o">« Mise à jour 9.3 · 40 s » sur le bouton</span><span class="ar">→</span><span class="st k">JOUER s'allume à la fin</span></div>
+      <p class="was">Si le launcher était déjà ouvert, la mise à jour se télécharge pendant qu'il attend. Avant : <s>INSTALLER revenait et il fallait cliquer</s></p></div>
+    <div class="fl"><h3>En jeu</h3>
+      <div class="steps"><span class="st">JOUER</span><span class="ar">→</span><span class="st">Le launcher devient une petite carte (temps de session, joueurs en ligne)</span><span class="ar">→</span><span class="st">Jeu fermé : retour à l'accueil avec le résumé de la session</span></div></div>
+    <div class="fl"><h3>Quelque chose bloque</h3>
+      <div class="steps"><span class="st o">Serveur hors ligne</span><span class="ar">→</span><span class="st">Carte : « Prévenu dès qu'il revient » + Jouer en solo</span></div>
+      <div class="steps"><span class="st o">Le jeu plante</span><span class="ar">→</span><span class="st">Carte : Réparer les fichiers (vérifie tout et retélécharge ce qui est abîmé)</span></div></div>
+  </div>
+
+  <h2>Accueil : une photo du serveur</h2>
+  <img class="shot" src="home-photo.png" alt="Accueil : une capture du serveur en plein écran, crédit Photo de Bob en haut à droite, en bas à gauche Saison 3 · Hiver, le titre All the Mod et les joueurs en ligne, en bas à droite le gros bouton JOUER">
+  <p class="cap">Ton choix : une capture prise par un joueur remplit la fenêtre, avec son nom en haut à droite. En bas, seulement la saison, le nom du serveur, qui joue, et le gros bouton. Les photos de la galerie défilent comme le carrousel d'aujourd'hui. Dans le launcher, ce seront de vraies captures du serveur (l'image ci-dessus est un dessin pour la maquette).</p>
+  <div class="grid">
+    <div class="card"><h3>Lisible sur toutes les photos</h3><p>Un dégradé sombre en bas de l'image garde le texte et le bouton lisibles, même sur une photo très claire. La neige tombe par-dessus la photo.</p></div>
+    <div class="card"><h3>Ce qui part ailleurs</h3><p>Le fil d'activité, l'événement et la dernière nouvelle vont dans <b>Nouvelles</b> (un point orange signale du nouveau). La galerie complète est dans <b>Photos</b>. La mémoire et la dernière session vont dans <b>Moi</b>.</p></div>
+    <div class="card"><h3>Le bouton change selon la situation</h3><p>Se connecter, Préparation 62 % · 1 min, Mise à jour 9.3, JOUER, Rejoindre quand même, Réparer. Quand ce n'est pas JOUER, une petite phrase sous le bouton explique pourquoi.</p></div>
+  </div>
+
+  <h2>Le passage au nouveau launcher</h2>
+  <div class="grid">
+    <div class="card"><b class="n">1</b><h3>Tout seul, à la prochaine ouverture</h3><p>Le launcher actuel se met à jour comme d'habitude, télécharge la nouvelle version, garde ta connexion Microsoft, tes réglages et ton jeu, puis redémarre. Rien à réinstaller, rien à cliquer.</p></div>
+    <div class="card"><b class="n">2</b><h3>L'animation de renaissance</h3><p>L'ancien launcher se défait en flocons, qui tourbillonnent puis se rassemblent pour former le nouveau. Quelques secondes, une seule fois. On peut la rejouer dans la section développeur.</p></div>
+    <div class="card"><b class="n">3</b><h3>Un petit tutoriel</h3><p>3 ou 4 bulles qui montrent le gros bouton, Nouvelles, Photos et Moi. On peut le passer, il ne revient pas, et on peut le relancer dans les paramètres ou la section développeur.</p></div>
+  </div>
+
+  <h2>Pendant la préparation</h2>
+  <div class="frame"><div class="w" data-w>
+    <div class="tb"><span class="mk"><i>A</i>All the Mod</span><span class="nav"><span class="on">Accueil</span><span>Nouvelles</span><span>Photos</span><span>Moi</span></span><span class="me"><i></i>Steve</span><span class="x"><span>–</span><span>▢</span><span>✕</span></span></div>
+    <div class="body">
+      <div class="col">
+        <div class="act" style="border-color:rgba(255,179,71,.3);background:radial-gradient(120% 140% at 0 0,#3a2e17 0,#14161b 55%)">
+          <div><div class="k" style="color:#ffd9a3">MISE À JOUR DU MODPACK 9.3</div><div class="t">Encore 1 minute</div><div class="d">12 mods mis à jour, 2 nouveaux · 186 Mo sur 310 Mo · 8,4 Mo/s</div><div class="chips"><span class="chip">Pause</span><span class="chip">Voir les changements</span></div></div>
+          <div><div class="big prep">Préparation 60 %<span class="pb"><i style="width:60%"></i></span></div><div class="sub">JOUER s'allume tout seul à la fin</div></div>
+        </div>
+        <div class="pnl"><div class="lbl"><span>Ce qui change dans 9.3</span></div>
+          <div class="feed"><div class="fi"><span class="ic j">+</span><span class="t"><b>Create: Winter</b> ajouté</span><time></time></div><div class="fi"><span class="ic n">↑</span><span class="t"><b>Mekanism</b> 10.7.8 → 10.7.9</span><time></time></div><div class="fi"><span class="ic d">−</span><span class="t"><b>OptiFine</b> retiré</span><time></time></div></div></div>
+        <div class="pnl"><div class="lbl"><span><span class="dot"></span>3 joueurs en ligne</span></div><div class="who"><span class="p"><i style="background:#7a5230"></i><span><b>Tigamer</b><small>depuis 1 h 20</small></span></span><span class="p"><i style="background:#c68a5b"></i><span><b>Alex</b><small>depuis 35 min</small></span></span></div></div>
+      </div>
+      <div class="col"><div class="ev"><div class="lbl" style="color:#c9b8ff"><span>PROCHAIN ÉVÉNEMENT</span></div><b>Concours de bonhommes de neige</b><span class="mut" style="font-size:13px">Au spawn, samedi 20 h</span></div><div class="ph" style="height:200px"><span>Photo de Bob · Base du nord</span></div></div>
+    </div>
+  </div></div>
+
+  <h2>Bienvenue (première ouverture)</h2>
+  <div class="frame"><div class="w" data-w>
+    <div class="tb"><span class="mk"><i>A</i>All the Mod</span><span class="x"><span>–</span><span>▢</span><span>✕</span></span></div>
+    <div class="ob">
+      <div class="l">
+        <div class="prog3"><i class="on"></i><i></i><i></i></div>
+        <div class="t">Bienvenue sur<br>All the Mod</div>
+        <p class="mut" style="font-size:16px">Le serveur All the Mods 10 entre amis. Connecte ton compte Minecraft et on s'occupe du reste : Java, NeoForge et les 400 mods.</p>
+        <div class="ms"><i></i>Se connecter avec Microsoft</div>
+        <div class="chk"><span>Mémoire réglée pour ton PC (8 Go)</span><span>Environ 1,2 Go à télécharger, une seule fois</span><span>Tu peux visiter le launcher pendant ce temps</span></div>
+      </div>
+      <div class="r"><div class="cube"><i></i></div></div>
+    </div>
+  </div></div>
+
+  <h2>Moi : ton profil et tes stats</h2>
+  <div class="frame"><div class="w" data-w>
+    <div class="tb"><span class="mk"><i>A</i>All the Mod</span><span class="nav"><span>Accueil</span><span>Nouvelles</span><span>Photos</span><span class="on">Moi</span></span><span class="me"><i></i>Steve</span><span class="x"><span>–</span><span>▢</span><span>✕</span></span></div>
+    <div class="prof">
+      <div class="pnl id"><div class="skin"><span class="h"></span><span class="a1"></span><span class="b"></span><span class="a2"></span><span class="l1"></span><span class="l2"></span></div><b style="font-size:20px">Steve</b><span class="mut" style="font-size:13px">Sur le serveur depuis octobre</span><span class="chip">Paramètres</span><span class="chip">Déconnexion</span></div>
+      <div class="col">
+        <div class="kp"><div><b>42 h</b><small>Temps de jeu · 2e du serveur</small></div><div><b>17</b><small>Morts · surtout des Creepers</small></div><div><b>63</b><small>Progrès débloqués</small></div></div>
+        <div class="pnl"><div class="lbl"><span>Classement du temps de jeu</span><span>Cette saison</span></div>
+          <div class="rank"><div class="rk"><span>1</span><span class="bar"><i style="width:100%"></i></span><span>Tigamer 58 h</span></div><div class="rk you"><span>2</span><span class="bar"><i style="width:72%"></i></span><span>Toi 42 h</span></div><div class="rk"><span>3</span><span class="bar"><i style="width:55%"></i></span><span>Alex 32 h</span></div><div class="rk"><span>4</span><span class="bar"><i style="width:30%"></i></span><span>Bob 17 h</span></div></div></div>
+        <div class="pnl"><div class="lbl"><span>Tes derniers progrès</span></div><div class="feed"><div class="fi"><span class="ic a">★</span><span class="t"><b>L'âge de pierre</b></span><time>hier</time></div><div class="fi"><span class="ic a">★</span><span class="t"><b>Diamants!</b></span><time>3 jours</time></div></div></div>
+      </div>
+    </div>
+  </div></div>
+
+  <h2>En jeu : le mode compact</h2>
+  <div class="mini-wrap">
+    <div class="game"><span>Minecraft</span></div>
+    <div class="mini"><div class="top"><span><span class="dot"></span>En jeu sur All the Mod</span><span>✕</span></div><div class="tm">1:24:08</div><span class="mut" style="font-size:13px">Session en cours · 4 joueurs en ligne</span><div class="row"><span>Ouvrir le launcher</span><span>Dossier du jeu</span></div></div>
+  </div>
+  <p class="cap">Une petite carte dans un coin au lieu d'une fenêtre réduite qu'on oublie. À la fermeture du jeu, l'accueil affiche le résumé : « 1 h 24 · 2 progrès · 1 mort ».</p>
+
+  <h2>Quand quelque chose bloque</h2>
+  <div class="frame" style="aspect-ratio:1000/200"><div class="w" data-w style="height:200px;grid-template-rows:1fr;padding:24px 20px">
+    <div class="prob"><div><div class="t">Le jeu s'est arrêté au démarrage</div><p>Souvent un fichier abîmé. « Réparer » vérifie tous les fichiers et retélécharge seulement ceux qui posent problème (environ 1 minute).</p></div><div style="display:flex;gap:10px"><span class="btn3">Voir le journal</span><span class="btn2">Réparer les fichiers</span></div></div>
+  </div></div>
+
+  <h2>Avant et après</h2>
+  <div class="scroll"><table class="tbl">
+    <tr><th>Aujourd'hui</th><th>Nouvelle version</th></tr>
+    <tr><td>Bouton INSTALLER puis JOUER</td><td>Tout s'installe et se met à jour tout seul, un seul bouton JOUER</td></tr>
+    <tr><td>Ligne d'état et barre fine en bas</td><td>Le gros bouton dit où on en est et combien de temps il reste</td></tr>
+    <tr><td>Flèche cachée pour Jouer en solo</td><td>Lien « Jouer en solo » sous le bouton</td></tr>
+    <tr><td>Nouvelles seules à droite</td><td>Accueil épuré ; onglet Nouvelles avec le fil (progrès, morts, photos, événement)</td></tr>
+    <tr><td>Paramètres dans une fenêtre avec Enregistrer</td><td>Page Moi : profil, stats, réglages appliqués tout de suite</td></tr>
+    <tr><td>Erreur rouge qui disparaît</td><td>Carte avec une action : Réparer, Réessayer, Jouer en solo</td></tr>
+    <tr><td>Launcher réduit pendant le jeu</td><td>Petite carte avec le temps de session</td></tr>
+  </table></div>
+
+  <h2>Ce que ça demande en plus</h2>
+  <div class="grid">
+    <div class="card"><h3>Sur le site admin</h3><p>Une adresse publique pour le fil (progrès, morts, arrivées, photos) et le classement, à partir des Stats. Un champ « Prochain événement » (titre, lieu, date) dans le tableau de bord.</p></div>
+    <div class="card"><h3>Dans le launcher</h3><p>Réparer les fichiers, résumé de session et notes de mise à jour du modpack (les mods ajoutés, mis à jour ou retirés, calculés à partir des deux versions).</p></div>
+    <div class="card"><h3>Gardé tel quel</h3><p>Style hiver avec la neige et ses effets, palettes de couleurs, carrousel de photos, bêta, live, maintenance, Discord et section développeur.</p></div>
+  </div>
+</div>
+
+<script>
+{
+const wins=[...document.querySelectorAll('[data-w]')];
+const fit=()=>wins.forEach(w=>{w.style.transform=`scale(${w.parentElement.clientWidth/1000})`});
+const ro=new ResizeObserver(fit);wins.forEach(w=>ro.observe(w.parentElement));fit();
+}
+</script>
