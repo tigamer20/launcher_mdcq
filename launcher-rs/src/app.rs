@@ -1,7 +1,12 @@
-//! Shared launcher state and the polling worker consumed by the egui interface.
+//! Shared launcher state, the egui interface (app/*.rs) and the background workers it starts.
+mod intro;
+mod theme;
+mod views;
+mod winter;
+
 use crate::{config, pack::ServerManifest, status::{self, PingOptions, ServerStatus}, sync};
 use eframe::egui;
-use std::{sync::mpsc::{self, Receiver, Sender}, thread, time::Duration};
+use std::{collections::{HashMap, HashSet}, sync::{atomic::{AtomicBool, Ordering}, mpsc::{self, Receiver, Sender}, Arc}, thread, time::Duration};
 
 #[derive(Clone, Debug)]
 pub enum Event {
@@ -14,6 +19,10 @@ pub enum Event {
     BetaChecked(Result<bool, String>),
     GameStarted(bool),
     PhotoSubmitted(Result<(), String>),
+    /// Microsoft login finished: the player's name, or the error to show.
+    LoggedIn(Result<String, String>),
+    /// A gallery photo decoded off the UI thread: file, size, RGBA pixels.
+    Photo(String, [usize; 2], Vec<u8>),
 }
 
 #[derive(Debug, Default)]
@@ -34,38 +43,68 @@ pub struct LauncherApp {
     sender: Sender<Event>,
     tab: Tab,
     settings: serde_json::Value,
-    photo: Option<(String, egui::TextureHandle)>,
     beta_key: String,
     discord: crate::discord::Discord,
     in_game: bool,
+    /// What the job running now does (the button and the progress text depend on it).
+    job: Job,
+    account: Option<crate::account::Account>,
+    login: Option<Arc<AtomicBool>>,
+    login_error: Option<String>,
+    /// Installed modpack in the season folder (None: never installed, the button says INSTALLER).
+    installed: Option<crate::modpack::InstalledState>,
+    /// Decoded gallery photos, and the ones being decoded.
+    photos: HashMap<String, egui::TextureHandle>,
+    loading_photos: HashSet<String>,
+    carousel: Carousel,
+    viewer: Option<usize>,
     intro: Option<Intro>,
     rebirth_started: Option<f64>,
     rebirth_frames: Vec<egui::TextureHandle>,
-    snow: SnowField,
+    snow: winter::SnowField,
+    /// Screen rectangles of the parts the tutorial points at.
+    anchors: HashMap<&'static str, egui::Rect>,
+    /// When the first manifest answer (or error) arrived: the launcher is "loaded".
+    loaded_at: Option<f64>,
+    started_at: Option<f64>,
 }
 
-/// Time (s) at which the rebirth animation reaches its final title card.
-const REBIRTH_END_CARD: f64 = 10.0;
-
-#[derive(Clone, Copy, PartialEq)]
-enum Tab { Home, News, Photos, Me }
-#[derive(Clone, Copy)]
-enum Intro { Rebirth, Tutorial(u8) }
-
-#[derive(Clone, Copy)]
-struct Flake { x: f32, y: f32, vx: f32, vy: f32, radius: f32, phase: f32, gold: bool }
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Job { #[default] None, Install, Play }
 
 #[derive(Default)]
-struct SnowField { flakes: Vec<Flake>, pile: Vec<f32>, rng: u32, last: Option<f64>, size: egui::Vec2 }
+struct Carousel { index: usize, since: f64, previous: Option<String> }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab { Home, News, Photos, Me }
+
+#[derive(Clone, Copy, PartialEq)]
+enum Intro {
+    /// First open after the Electron → Rust update: the launcher is shown but locked, the animation starts
+    /// 3 s after it finished loading (owner request).
+    Waiting,
+    Rebirth,
+    Tutorial(u8),
+}
+
+/// Seconds the launcher stays locked after loading before the rebirth animation starts.
+const REBIRTH_DELAY: f64 = 3.0;
+/// Longest wait for the server before counting the launcher as loaded (offline players get the animation too).
+const LOAD_TIMEOUT: f64 = 10.0;
+/// Seconds between two photos of the home carousel, and the crossfade.
+const CAROUSEL_SECONDS: f64 = 9.0;
+const CAROUSEL_FADE: f64 = 1.2;
 
 impl LauncherApp {
-    pub fn new() -> Self {
+    pub fn new(ctx: &egui::Context) -> Self {
+        theme::install(ctx);
         let (events, sender) = start_worker();
         let settings = crate::settings::load();
         let beta_key = settings.get("beta").and_then(|v| v.get("key")).and_then(serde_json::Value::as_str).unwrap_or("").to_string();
         let discord = crate::discord::Discord::start();
         discord.set_enabled(settings.get("discordStatus").and_then(serde_json::Value::as_bool).unwrap_or(true));
-        if crate::account::load().is_some() {
+        let account = crate::account::load();
+        if account.is_some() {
             thread::spawn(|| {
                 if let Ok(account) = crate::auth::refresh(&config::get().azure_client_id) {
                     let player = crate::presence::Player { name: account.name, uuid: account.uuid, access_token: account.access_token, login_at: account.login_at.unwrap_or(0) };
@@ -73,19 +112,26 @@ impl LauncherApp {
                 }
             });
         }
-        let intro = if settings.get("rebirthPending").and_then(serde_json::Value::as_bool).unwrap_or(false) { Some(Intro::Rebirth) }
-            else if !settings.get("tutorialDone").and_then(serde_json::Value::as_bool).unwrap_or(false) { Some(Intro::Tutorial(0)) } else { None };
-        Self { state: State::default(), events, sender, tab: Tab::Home, settings, photo: None, beta_key, discord, in_game: false, intro, rebirth_started: None, rebirth_frames: Vec::new(), snow: SnowField::default() }
+        let flag = |key: &str| settings.get(key).and_then(serde_json::Value::as_bool).unwrap_or(false);
+        let intro = if flag("rebirthPending") { Some(Intro::Waiting) } else if !flag("tutorialDone") { Some(Intro::Tutorial(0)) } else { None };
+        Self {
+            state: State::default(), events, sender, tab: Tab::Home, settings, beta_key, discord, in_game: false, job: Job::None,
+            account, login: None, login_error: None, installed: None, photos: HashMap::new(), loading_photos: HashSet::new(),
+            carousel: Carousel::default(), viewer: None, intro, rebirth_started: None, rebirth_frames: Vec::new(),
+            snow: winter::SnowField::default(), anchors: HashMap::new(), loaded_at: None, started_at: None,
+        }
     }
 
-    fn play(&mut self) {
+    fn play(&mut self, solo: bool) {
         if self.state.busy { return; }
         self.state.busy = true;
+        self.job = Job::Play;
         self.state.last_error = None;
+        self.state.progress = None;
         crate::control::begin();
         let tx = self.sender.clone();
         thread::spawn(move || {
-            let result = prepare_and_launch(&tx);
+            let result = prepare_and_launch(&tx, solo);
             crate::control::end();
             if let Err(error) = result { let _ = tx.send(Event::JobFinished(Err(error))); }
         });
@@ -94,6 +140,9 @@ impl LauncherApp {
     fn install(&mut self) {
         if self.state.busy { return; }
         self.state.busy = true;
+        self.job = Job::Install;
+        self.state.last_error = None;
+        self.state.progress = None;
         let tx = self.sender.clone();
         crate::control::begin();
         thread::spawn(move || {
@@ -103,39 +152,150 @@ impl LauncherApp {
         });
     }
 
+    fn start_login(&mut self) {
+        if self.login.is_some() { return; }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.login = Some(cancel.clone());
+        self.login_error = None;
+        let tx = self.sender.clone();
+        thread::spawn(move || {
+            let result = crate::auth::login(&config::get().azure_client_id, &cancel).map(|account| account.name).map_err(|e| e.to_string());
+            if !cancel.load(Ordering::Relaxed) { let _ = tx.send(Event::LoggedIn(result)); }
+        });
+    }
+
+    fn cancel_login(&mut self) {
+        if let Some(cancel) = self.login.take() { cancel.store(true, Ordering::Relaxed); }
+    }
+
+    fn logout(&mut self) {
+        crate::account::logout();
+        self.account = None;
+    }
+
+    fn refresh_installed(&mut self) {
+        self.installed = self.state.manifest.as_ref().and_then(|pack| crate::modpack::installed_state(&crate::paths::instance_dir(pack.season.as_deref())));
+    }
+
+    /// The published modpack differs from the installed one.
+    fn modpack_update(&self) -> bool {
+        let published = self.state.manifest.as_ref().and_then(|p| p.modpack.as_ref()).and_then(|m| m.version.as_deref());
+        matches!((&self.installed, published), (Some(installed), Some(version)) if installed.version.as_deref() != Some(version))
+    }
+
+    fn setting_bool(&self, key: &str, default: bool) -> bool {
+        self.settings.get(key).and_then(serde_json::Value::as_bool).unwrap_or(default)
+    }
+
+    /// News the player hasn't opened yet (amber dot on the Nouvelles tab).
+    fn unread_news(&self) -> bool {
+        let Some(pack) = &self.state.manifest else { return false };
+        let Some(latest) = pack.news.first() else { return false };
+        let key = latest.id.clone().unwrap_or_else(|| latest.title.clone());
+        self.settings.get("newsSeen").and_then(serde_json::Value::as_str) != Some(key.as_str())
+    }
+
+    fn mark_news_read(&mut self) {
+        if !self.unread_news() { return; }
+        if let Some(latest) = self.state.manifest.as_ref().and_then(|p| p.news.first()) {
+            let key = latest.id.clone().unwrap_or_else(|| latest.title.clone());
+            save_setting(&mut self.settings, "newsSeen", serde_json::Value::String(key));
+        }
+    }
+
+    /// The texture of a gallery photo, decoding it in the background the first time.
+    fn photo_texture(&mut self, file: &str) -> Option<egui::TextureHandle> {
+        if let Some(texture) = self.photos.get(file) { return Some(texture.clone()); }
+        if self.loading_photos.insert(file.to_string()) {
+            let tx = self.sender.clone();
+            let file = file.to_string();
+            thread::spawn(move || {
+                let decoded = crate::api::gallery_image(&config::get().server_url, &file).and_then(|bytes| image::load_from_memory(&bytes).ok());
+                if let Some(image) = decoded {
+                    // Big photos are reduced: the window is at most a few thousand pixels wide.
+                    let image = if image.width() > 2400 { image.resize(2400, 2400, image::imageops::FilterType::Triangle) } else { image };
+                    let rgba = image.to_rgba8();
+                    let _ = tx.send(Event::Photo(file, [rgba.width() as usize, rgba.height() as usize], rgba.into_raw()));
+                }
+            });
+        }
+        None
+    }
+
+    fn handle(&mut self, ctx: &egui::Context, event: Event) {
+        match event {
+            Event::GameStarted(hide) => {
+                self.in_game = true;
+                self.state.progress = None;
+                ctx.send_viewport_cmd(if hide { egui::ViewportCommand::Visible(false) } else { egui::ViewportCommand::Minimized(true) });
+            }
+            Event::Progress(status) => self.state.progress = Some(status),
+            Event::JobFinished(result) => {
+                self.state.busy = false;
+                self.job = Job::None;
+                self.state.progress = None;
+                match result { Ok(()) => {}, Err(error) => self.state.last_error = Some(error) }
+                self.refresh_installed();
+            }
+            Event::GameClosed(error) => {
+                self.in_game = false;
+                self.state.busy = false;
+                self.job = Job::None;
+                self.state.last_error = error;
+                self.refresh_installed();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+            Event::BetaChecked(Ok(true)) => {
+                self.state.beta_message = Some(if crate::api::beta_set(true, &self.beta_key).is_ok() { "Clé valide. Le programme bêta est activé.".into() } else { "Impossible d'enregistrer les paramètres.".into() });
+                self.settings = crate::settings::load();
+            }
+            Event::BetaChecked(Ok(false)) => self.state.beta_message = Some("Cette clé bêta n'est pas valide.".into()),
+            Event::BetaChecked(Err(error)) => self.state.beta_message = Some(error),
+            Event::PhotoSubmitted(Ok(())) => self.state.photo_message = Some("Merci! Ta photo sera visible quand un admin l'aura approuvée.".into()),
+            Event::PhotoSubmitted(Err(error)) => self.state.photo_message = Some(error),
+            Event::LoggedIn(result) => {
+                self.login = None;
+                match result {
+                    Ok(_) => { self.account = crate::account::load(); self.login_error = None; }
+                    Err(error) => self.login_error = Some(error),
+                }
+            }
+            Event::Photo(file, size, pixels) => {
+                self.loading_photos.remove(&file);
+                let image = egui::ColorImage::from_rgba_unmultiplied(size, &pixels);
+                let texture = ctx.load_texture(format!("photo-{file}"), image, egui::TextureOptions::LINEAR);
+                self.photos.insert(file, texture);
+            }
+            Event::Manifest(result) => {
+                let now = ctx.input(|i| i.time);
+                self.loaded_at.get_or_insert(now);
+                let first = self.state.manifest.is_none();
+                self.state.apply(Event::Manifest(result));
+                if first || !self.state.busy { self.refresh_installed(); }
+                if let Some(pack) = &self.state.manifest {
+                    let keep = pack.gallery_files();
+                    self.photos.retain(|file, _| keep.contains(file));
+                }
+            }
+            other => self.state.apply(other),
+        }
+    }
 }
 
 impl eframe::App for LauncherApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        while let Ok(event) = self.events.try_recv() {
-            match event {
-                Event::GameStarted(hide) => { self.in_game = true; ui.ctx().send_viewport_cmd(if hide { egui::ViewportCommand::Visible(false) } else { egui::ViewportCommand::Minimized(true) }); }
-                Event::Progress(status) => self.state.progress = Some(status),
-                Event::JobFinished(result) => {
-                    self.state.busy = false;
-                    match result { Ok(()) => self.state.progress = Some(crate::events::Status::new(crate::events::Step::Done, "Installation terminée!")), Err(error) => self.state.last_error = Some(error) }
-                }
-                Event::GameClosed(error) => { self.in_game = false; self.state.busy = false; self.state.last_error = error; ui.ctx().send_viewport_cmd(egui::ViewportCommand::Visible(true)); ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(false)); }
-                Event::UpdateAvailable(value) => self.state.update = value,
-                Event::BetaChecked(Ok(true)) => {
-                    let mut beta = serde_json::Map::new();
-                    beta.insert("enabled".into(), serde_json::Value::Bool(true));
-                    beta.insert("key".into(), serde_json::Value::String(self.beta_key.clone()));
-                    let mut changes = serde_json::Map::new();
-                    changes.insert("beta".into(), serde_json::Value::Object(beta));
-                    self.state.beta_message = Some(if crate::settings::save(&changes).is_ok() { "Clé valide. Le programme bêta est activé.".into() } else { "Impossible d'enregistrer les paramètres.".into() });
-                }
-                Event::BetaChecked(Ok(false)) => self.state.beta_message = Some("Cette clé bêta n'est pas valide.".into()),
-                Event::BetaChecked(Err(error)) => self.state.beta_message = Some(error),
-                Event::PhotoSubmitted(Ok(())) => self.state.photo_message = Some("Photo envoyée pour approbation.".into()),
-                Event::PhotoSubmitted(Err(error)) => self.state.photo_message = Some(error),
-                other => self.state.apply(other),
-            }
-        }
         let ctx = ui.ctx().clone();
-        if ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::D)) {
-            let enabled = !self.settings.get("devTab").and_then(serde_json::Value::as_bool).unwrap_or(false);
+        while let Ok(event) = self.events.try_recv() { self.handle(&ctx, event); }
+        let now = ctx.input(|i| i.time);
+        let started = *self.started_at.get_or_insert(now);
+        if self.loaded_at.is_none() && now - started > LOAD_TIMEOUT { self.loaded_at = Some(now); }
+        let locked = self.intro_locks_input(now);
+        if !locked && ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::D)) {
+            let enabled = !self.setting_bool("devTab", false);
             save_setting(&mut self.settings, "devTab", serde_json::Value::Bool(enabled));
+            if enabled { self.tab = Tab::Me; }
         }
         ctx.request_repaint_after(Duration::from_millis(250));
         let season = self.state.manifest.as_ref().map(|p| p.season_name().to_string());
@@ -146,357 +306,22 @@ impl eframe::App for LauncherApp {
             players: if self.in_game { players } else { None },
             ..Default::default()
         });
-        if self.tab == Tab::Home {
-            if let Some(pack) = &self.state.manifest {
-                let files = pack.gallery_files();
-                if !files.is_empty() {
-                    let index = ((ctx.input(|i| i.time) / 8.0) as usize) % files.len();
-                    let file = &files[index];
-                    if self.photo.as_ref().is_none_or(|(name, _)| name != file) {
-                        if let Some(bytes) = crate::api::gallery_image(&config::get().server_url, file) {
-                            if let Ok(decoded) = image::load_from_memory(&bytes) {
-                                let rgba = decoded.to_rgba8(); let size = [rgba.width() as usize, rgba.height() as usize];
-                                let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-                                self.photo = Some((file.clone(), ctx.load_texture(file, color, egui::TextureOptions::LINEAR)));
-                            }
-                        }
-                    }
-                }
-            }
+
+        let full = ui.max_rect();
+        ui.painter().rect_filled(full, 0.0, theme::BG);
+        let bar = egui::Rect::from_min_size(full.min, egui::vec2(full.width(), 42.0));
+        let body = egui::Rect::from_min_max(egui::pos2(full.left(), bar.bottom()), full.max);
+        self.anchors.clear();
+        self.view_body(ui, body, now);
+        self.view_titlebar(ui, bar);
+        if self.tab == Tab::Photos && !locked {
+            if let Some(path) = ctx.input(|i| i.raw.dropped_files.iter().next().map(|file| file.path().to_path_buf())) { submit_photo(path, self.sender.clone()); }
         }
-        egui::Frame::new().fill(egui::Color32::from_rgb(11, 12, 15)).show(ui, |ui| {
-            let background = ui.available_rect_before_wrap();
-            if self.tab == Tab::Home {
-                if let Some((_, texture)) = &self.photo {
-                    ui.painter().image(texture.id(), background, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
-                    for line in 0..16 { let y = background.bottom() - 230.0 + line as f32 * 15.0; let alpha = (line as u8).saturating_mul(14); ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(background.left(), y), egui::pos2(background.right(), y + 16.0)), 0.0, egui::Color32::from_black_alpha(alpha)); }
-                }
-            }
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(format!("ATM Launcher {}", config::VERSION)).color(egui::Color32::GRAY));
-                let drag_width = (ui.available_width() - 120.0).max(0.0);
-                if ui.allocate_response(egui::vec2(drag_width, 24.0), egui::Sense::drag()).dragged() { ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag); }
-                if ui.button("—").clicked() { ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true)); }
-                if ui.button("□").clicked() { let maximized = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false)); ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized)); }
-                if ui.button("×").clicked() { ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close); }
-            });
-            ui.horizontal(|ui| {
-                for (tab, label) in [(Tab::Home, "Accueil"), (Tab::News, "Nouvelles"), (Tab::Photos, "Photos"), (Tab::Me, "Moi")] {
-                    if ui.selectable_label(self.tab == tab, label).clicked() { self.tab = tab; }
-                }
-            });
-            ui.separator();
-            ui.vertical_centered(|ui| {
-                ui.add_space(55.0);
-                ui.heading(egui::RichText::new("All the Mod").size(42.0).color(egui::Color32::WHITE));
-                ui.label(egui::RichText::new("SAISON 3 · HIVER").color(egui::Color32::from_rgb(61, 220, 132)));
-                ui.add_space(24.0);
-                match self.tab {
-                Tab::Home => match &self.state.manifest {
-                    Some(pack) => {
-                        ui.label(egui::RichText::new(pack.season_name()).size(19.0));
-                        if let Some(live) = pack.active_live() { ui.label(format!("En direct · {}", live.message)); }
-                        if let Some(maintenance) = pack.active_maintenance() { ui.label(format!("Maintenance · {}", maintenance.message)); }
-                    }
-                    None => { ui.label("Connexion au serveur…"); }
-                },
-                Tab::News => {
-                    ui.heading("Nouvelles");
-                    if let Some(pack) = &self.state.manifest { for item in &pack.news {
-                        ui.label(egui::RichText::new(&item.title).strong()); ui.label(&item.body);
-                        if let Some(url) = item.url.as_deref() { if ui.link("Lire la suite").clicked() { let _ = crate::auth::open_url(url); } }
-                        ui.add_space(10.0);
-                    } }
-                },
-                Tab::Photos => {
-                    ui.heading("Photos de la communauté");
-                    if let Some(pack) = &self.state.manifest {
-                        let files = pack.gallery_files();
-                        ui.label(format!("{} photos disponibles", files.len()));
-                        let index = if files.is_empty() { 0 } else { ((ctx.input(|i| i.time) / 8.0) as usize) % files.len() };
-                        if let Some(file) = files.get(index) {
-                            if self.photo.as_ref().is_none_or(|(name, _)| name != file) {
-                                if let Some(bytes) = crate::api::gallery_image(&config::get().server_url, file) {
-                                    if let Ok(decoded) = image::load_from_memory(&bytes) {
-                                        let rgba = decoded.to_rgba8();
-                                        let size = [rgba.width() as usize, rgba.height() as usize];
-                                        let image = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-                                        self.photo = Some((file.clone(), ui.ctx().load_texture(file, image, egui::TextureOptions::LINEAR)));
-                                    }
-                                }
-                            }
-                        }
-                        if let Some((_, texture)) = &self.photo { ui.add(egui::Image::new(texture).max_size(egui::vec2(700.0, 360.0))); }
-                    }
-                    #[cfg(windows)]
-                    if ui.button("Proposer une photo").clicked() {
-                        if let Some(path) = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg", "webp"]).pick_file() { submit_photo(path, self.sender.clone()); }
-                    }
-                    #[cfg(not(windows))]
-                    ui.label("Pour proposer une photo, dépose son fichier ici.");
-                    if let Some(message) = &self.state.photo_message { ui.label(message); }
-                },
-                Tab::Me => {
-                    ui.heading("Paramètres");
-                    let max = (crate::settings::total_memory() / 1024 / 1024).max(4096) as u32;
-                    let mut ram = self.settings.get("ramMb").and_then(serde_json::Value::as_u64).unwrap_or(6144).min(u32::MAX as u64) as u32;
-                    if ui.add(egui::Slider::new(&mut ram, 2048..=max).text("Mémoire Java (Mo)")).changed() { save_setting(&mut self.settings, "ramMb", serde_json::json!(ram)); }
-                    let mut hide = self.settings.get("hideOnLaunch").and_then(serde_json::Value::as_bool).unwrap_or(false);
-                    if ui.checkbox(&mut hide, "Masquer le launcher au démarrage du jeu").changed() { save_setting(&mut self.settings, "hideOnLaunch", serde_json::json!(hide)); }
-                    let mut discord = self.settings.get("discordStatus").and_then(serde_json::Value::as_bool).unwrap_or(true);
-                    if ui.checkbox(&mut discord, "Statut Discord").changed() { save_setting(&mut self.settings, "discordStatus", serde_json::json!(discord)); self.discord.set_enabled(discord); }
-                    let mut snow = self.settings.get("winter").and_then(|v| v.get("effects")).and_then(|v| v.get("snow")).and_then(serde_json::Value::as_bool).unwrap_or(true);
-                    if ui.checkbox(&mut snow, "Effet de neige").changed() {
-                        save_winter_setting(&mut self.settings, "snow", serde_json::Value::Bool(snow));
-                    }
-                    let mut amount = self.settings.get("winter").and_then(|v| v.get("amount")).and_then(serde_json::Value::as_u64).unwrap_or(1).min(2) as u32;
-                    if ui.add(egui::Slider::new(&mut amount, 0..=2).text("Quantité de neige")).changed() { save_winter_setting(&mut self.settings, "amount", serde_json::json!(amount)); }
-                    for (key, label) in [("physics", "Rebondir contre le curseur"), ("pile", "Accumulation et glissement"), ("wind", "Vent du curseur"), ("aurora", "Aurore boréale"), ("frost", "Givre autour du curseur"), ("gold", "Flocons dorés") ] {
-                        let mut value = self.settings.get("winter").and_then(|v| v.get("effects")).and_then(|v| v.get(key)).and_then(serde_json::Value::as_bool).unwrap_or(true);
-                        if ui.checkbox(&mut value, label).changed() { save_winter_setting(&mut self.settings, key, serde_json::Value::Bool(value)); }
-                    }
-                    let gold_count = self.settings.get("winter").and_then(|v| v.get("gold")).and_then(serde_json::Value::as_u64).unwrap_or(0);
-                    ui.label(format!("Flocons dorés attrapés : {gold_count}"));
-                    if ui.button("Revoir le tutoriel").clicked() { self.intro = Some(Intro::Tutorial(0)); }
-                    ui.horizontal(|ui| {
-                        ui.label("Clé bêta");
-                        ui.text_edit_singleline(&mut self.beta_key);
-                        if ui.button("Vérifier").clicked() {
-                            let key = self.beta_key.clone(); let tx = self.sender.clone();
-                            thread::spawn(move || { let result = crate::updater::check_beta_key(&key).map_err(|e| e.to_string()); let _ = tx.send(Event::BetaChecked(result)); });
-                        }
-                    });
-                    if let Some(message) = &self.state.beta_message { ui.label(message); }
-                    if ui.button("Quitter le programme bêta").clicked() && crate::updater::leave_beta().is_ok() && crate::updater::relaunch_self().is_ok() { std::process::exit(0); }
-                    if ui.button("Ouvrir le dossier de la saison").clicked() {
-                        if let Some(pack) = &self.state.manifest { open_folder(&crate::paths::instance_dir(pack.season.as_deref())); }
-                    }
-                    if self.settings.get("devTab").and_then(serde_json::Value::as_bool).unwrap_or(false) {
-                        ui.separator(); ui.heading("Développeur");
-                        if ui.button("Rejouer l’animation de renaissance").clicked() { self.intro = Some(Intro::Rebirth); self.rebirth_started = None; }
-                        if ui.button("Rejouer le tutoriel").clicked() { self.intro = Some(Intro::Tutorial(0)); }
-                        if ui.button("Vérifier les mises à jour").clicked() {
-                            let tx = self.sender.clone();
-                            thread::spawn(move || { let release = crate::updater::startup_check().ok().and_then(|check| check.beta_offer.or(check.official)); let _ = tx.send(Event::UpdateAvailable(release)); });
-                        }
-                        if ui.button("Supprimer les fichiers du modpack").clicked() {
-                            if let Some(pack) = &self.state.manifest { let _ = crate::modpack::delete_modpack(&crate::paths::instance_dir(pack.season.as_deref()), true); }
-                        }
-                        if ui.button("Quitter le launcher Rust").clicked() { ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close); }
-                        if ui.add_enabled(!self.state.busy, egui::Button::new("Revenir à Electron")).clicked() { self.state.busy = true; return_to_electron(self.sender.clone()); }
-                    }
-                    if let Some(account) = crate::account::load() { ui.label(format!("Connecté comme {}", account.name)); if ui.button("Se déconnecter").clicked() { crate::account::logout(); } }
-                    if let Some(error) = &self.state.last_error { ui.label(egui::RichText::new(error).color(egui::Color32::LIGHT_RED)); }
-                    if let Some(progress) = &self.state.progress { ui.label(&progress.text); }
-                }
-                }
-                if let Some(release) = self.state.update.clone() {
-                    if ui.button(format!("Installer la mise à jour {}", crate::updater::version_of(&release))).clicked() { install_update(release, self.sender.clone()); }
-                }
-                if let Some(error) = &self.state.last_error { ui.label(egui::RichText::new(error).color(egui::Color32::LIGHT_RED)); }
-                ui.add_space(26.0);
-                if let Some(status) = &self.state.server_status {
-                    if status.online {
-                        let count = status.players.as_ref().map(|p| p.online).unwrap_or_default();
-                        ui.label(format!("● En ligne · {count} joueurs"));
-                    } else { ui.label("Serveur hors ligne"); }
-                }
-                ui.add_space(28.0);
-                let account = crate::account::load();
-                if self.tab == Tab::Home { if let Some(account) = account {
-                    ui.label(format!("Connecté comme {}", account.name));
-                    if ui.add_enabled(!self.state.busy, egui::Button::new(if self.state.busy { "PRÉPARATION…" } else { "JOUER" })).clicked() { self.play(); }
-                    if ui.button("Se déconnecter").clicked() { crate::account::logout(); }
-                    if let Some(progress) = &self.state.progress { ui.label(&progress.text); }
-                } else if ui.button("Se connecter avec Microsoft").clicked() {
-                    std::thread::spawn(|| {
-                        let cancel = std::sync::atomic::AtomicBool::new(false);
-                        let _ = crate::auth::login(&crate::config::get().azure_client_id, &cancel);
-                    });
-                }
-                if !self.state.busy && ui.button("Installer le modpack").clicked() { self.install(); }
-                if self.state.busy {
-                    ui.horizontal(|ui| {
-                        if ui.button("Pause").clicked() { crate::control::pause(); }
-                        if ui.button("Reprendre").clicked() { crate::control::resume(); }
-                        if ui.button("Annuler").clicked() { crate::control::cancel(); }
-                    });
-                    if let Some(progress) = &self.state.progress { ui.label(&progress.text); }
-                }
-                }
-            });
-        });
-        self.draw_winter(&ctx);
-        if matches!(self.intro, Some(Intro::Rebirth)) {
-            if self.rebirth_frames.is_empty() { self.load_rebirth_frames(&ctx); }
-            let elapsed = *self.rebirth_started.get_or_insert_with(|| ctx.input(|i| i.time));
-            let t = (ctx.input(|i| i.time) - elapsed).max(0.0);
-            if !self.rebirth_frames.is_empty() {
-                let frame = [0.0, 0.35, 2.0, 3.35, 4.72, 5.75, 6.42, 8.6].iter().rposition(|time| t >= *time).unwrap_or(0).min(self.rebirth_frames.len() - 1);
-                let rect = ctx.content_rect();
-                egui::Area::new(egui::Id::unique("rebirth-stage")).order(egui::Order::Foreground).fixed_pos(rect.min).show(&ctx, |ui| {
-                    ui.set_min_size(rect.size());
-                    let image_rect = egui::Rect::from_min_size(ui.min_rect().min, rect.size());
-                    ui.painter().image(self.rebirth_frames[frame].id(), image_rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(egui::pos2(image_rect.left(), image_rect.bottom() - 78.0), egui::vec2(rect.width(), 70.0))), |ui| {
-                        ui.vertical_centered(|ui| {
-                            // The end card never closes by itself: the player chooses between the tour and "Non merci".
-                            if t >= REBIRTH_END_CARD {
-                                ui.label(egui::RichText::new("Bienvenue dans le nouveau launcher").size(24.0).strong().color(egui::Color32::WHITE));
-                                ui.horizontal(|ui| {
-                                    if ui.button("Faire le tour des nouveautés").clicked() { self.intro = Some(Intro::Tutorial(0)); }
-                                    if ui.button("Non merci").clicked() { self.finish_intro(); }
-                                });
-                            } else if ui.button("Passer l’animation").clicked() {
-                                self.rebirth_started = Some(ctx.input(|i| i.time) - REBIRTH_END_CARD);
-                            }
-                        });
-                    });
-                });
-                ctx.request_repaint_after(Duration::from_millis(16));
-            }
-        } else if let Some(intro) = self.intro {
-            egui::Window::new("ATM · Bienvenue").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(&ctx, |ui| {
-                match intro {
-                    Intro::Rebirth => {}
-                    Intro::Tutorial(step) => { let (title, body) = match step { 0 => ("Jouer", "Installe le modpack puis lance la partie depuis Accueil."), 1 => ("Nouvelles", "Suis les annonces et activités du serveur."), 2 => ("Photos", "Retrouve les images de la communauté."), _ => ("Moi", "Gère ton compte et les paramètres du launcher.") }; ui.heading(title); ui.label(body); }
-                }
-                ui.horizontal(|ui| {
-                    if ui.button("Passer").clicked() { self.finish_intro(); }
-                    if ui.button(if matches!(intro, Intro::Rebirth) { "Continuer" } else { "Suivant" }).clicked() {
-                        self.intro = match intro { Intro::Rebirth => Some(Intro::Tutorial(0)), Intro::Tutorial(i) if i < 3 => Some(Intro::Tutorial(i + 1)), Intro::Tutorial(_) => None };
-                        if self.intro.is_none() { self.finish_intro(); }
-                    }
-                });
-            });
-        }
-        if self.tab == Tab::Photos {
-            if let Some(path) = ctx.input(|i| i.raw.dropped_files.iter().find_map(|file| Some(file.path().to_path_buf()))) { submit_photo(path, self.sender.clone()); }
-        }
+        self.view_intro(&ctx, now);
     }
 }
 
 impl LauncherApp {
-    fn draw_winter(&mut self, ctx: &egui::Context) {
-        let winter = self.settings.get("winter").cloned();
-        if winter.as_ref().and_then(|v| v.get("style")).and_then(serde_json::Value::as_str) != Some("winter") { return; }
-        let effects = winter.as_ref().and_then(|v| v.get("effects"));
-        let enabled = |key: &str| effects.and_then(|v| v.get(key)).and_then(serde_json::Value::as_bool).unwrap_or(true);
-        let rect = ctx.content_rect();
-        let now = ctx.input(|i| i.time);
-        let dt = self.snow.last.replace(now).map_or(1.0 / 60.0, |last| (now - last).clamp(0.0, 0.05)) as f32;
-        let amount = winter.as_ref().and_then(|v| v.get("amount")).and_then(serde_json::Value::as_u64).unwrap_or(1).min(2) as usize;
-        let counts = [70, 200, 380];
-        let gold = enabled("gold");
-        let snow_on = enabled("snow");
-        let cell = 4.0;
-        let columns = (rect.width() / cell).ceil().max(1.0) as usize;
-        if self.snow.size != rect.size() {
-            self.snow.size = rect.size();
-            self.snow.pile.resize(columns, 0.0);
-            if self.snow.rng == 0 { self.snow.rng = 0x91e1_0da5; }
-        }
-        let target = if snow_on { counts[amount] } else { 0 };
-        while self.snow.flakes.len() < target {
-            let x = rect.left() + rand_unit(&mut self.snow.rng) * rect.width();
-            let y = rect.top() + rand_unit(&mut self.snow.rng) * rect.height();
-            let radius = 1.0 + rand_unit(&mut self.snow.rng) * 2.2;
-            let is_gold = gold && rand_unit(&mut self.snow.rng) < 0.012;
-            self.snow.flakes.push(Flake { x, y, vx: 0.0, vy: 0.5, radius: if is_gold { 3.0 } else { radius }, phase: rand_unit(&mut self.snow.rng) * std::f32::consts::TAU, gold: is_gold });
-        }
-        self.snow.flakes.truncate(target);
-        let pointer = ctx.input(|i| i.pointer.hover_pos());
-        let pointer_delta = ctx.input(|i| i.pointer.delta());
-        let mut caught_gold = 0u64;
-        let mut landed = Vec::new();
-        for flake in &mut self.snow.flakes {
-            if let Some(mouse) = pointer {
-                let dx = flake.x - mouse.x; let dy = flake.y - mouse.y; let distance = (dx * dx + dy * dy).sqrt();
-                if flake.gold && distance < 24.0 { caught_gold += 1; flake.y = rect.bottom() + 100.0; continue; }
-                if enabled("wind") && !flake.gold && distance < 85.0 {
-                    let k = (85.0 - distance) / 85.0;
-                    flake.vx += dx / distance.max(1.0) * k * 30.0 * dt + pointer_delta.x * 0.02 * k;
-                    flake.vy += dy / distance.max(1.0) * k * 18.0 * dt;
-                }
-                if enabled("physics") && !flake.gold && distance < 26.0 && distance > 0.01 {
-                    let nx = dx / distance; let ny = dy / distance;
-                    flake.x = mouse.x + nx * 26.0; flake.y = mouse.y + ny * 26.0;
-                    let vn = flake.vx * nx + flake.vy * ny;
-                    if vn < 0.0 { flake.vx -= 1.35 * vn * nx; flake.vy -= 1.35 * vn * ny; }
-                    flake.vx = (flake.vx + pointer_delta.x * 0.15) * 0.96;
-                    flake.vy += pointer_delta.y * 0.15;
-                }
-            }
-            flake.phase += dt * 1.2;
-            flake.vx *= 0.96_f32.powf(dt * 60.0);
-            flake.vy += (0.45 + flake.radius * 0.12 - flake.vy) * (1.0 - (-2.4 * dt).exp());
-            flake.x += flake.vx * dt * 60.0 + flake.phase.sin() * 0.35;
-            flake.y += flake.vy * dt * 60.0;
-            if flake.y > rect.bottom() - 1.0 && !flake.gold && enabled("pile") {
-                let index = ((flake.x - rect.left()) / cell).floor().max(0.0) as usize;
-                if let Some(pile) = self.snow.pile.get_mut(index) { *pile = (*pile + flake.radius * 0.7).min(18.0); }
-                landed.push(flake.x);
-            }
-            if flake.y > rect.bottom() + 10.0 || flake.x < rect.left() - 10.0 || flake.x > rect.right() + 10.0 { landed.push(flake.x); }
-        }
-        if !landed.is_empty() {
-            for flake in &mut self.snow.flakes {
-                if flake.y > rect.bottom() - 1.0 || flake.x < rect.left() - 10.0 || flake.x > rect.right() + 10.0 {
-                    flake.x = rect.left() + rand_unit(&mut self.snow.rng) * rect.width(); flake.y = rect.top() - 8.0; flake.vy = 0.5; flake.vx = 0.0;
-                    flake.gold = gold && rand_unit(&mut self.snow.rng) < 0.012;
-                }
-            }
-        }
-        if enabled("pile") {
-            for _ in 0..3 { for i in 0..self.snow.pile.len().saturating_sub(1) {
-                let d = self.snow.pile[i] - self.snow.pile[i + 1];
-                if d.abs() > 1.8 { let slide = ((d.abs() - 1.8) * 0.15).min(self.snow.pile[if d > 0.0 { i } else { i + 1 }]);
-                    if d > 0.0 { self.snow.pile[i] -= slide; self.snow.pile[i + 1] += slide; }
-                    else { self.snow.pile[i + 1] -= slide; self.snow.pile[i] += slide; }
-                }
-            } }
-        } else { self.snow.pile.fill(0.0); }
-        if caught_gold > 0 {
-            let total = self.settings.get("winter").and_then(|v| v.get("gold")).and_then(serde_json::Value::as_u64).unwrap_or(0) + caught_gold;
-            let mut updated = self.settings["winter"].clone(); if let Some(map) = updated.as_object_mut() { map.insert("gold".into(), serde_json::json!(total)); }
-            save_setting(&mut self.settings, "winter", updated);
-        }
-        ctx.request_repaint_after(Duration::from_millis(16));
-        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("winter")));
-        let time = now as f32;
-        if enabled("aurora") {
-            for band in 0..4 { let points = (0..=32).map(|i| { let x = rect.left() + rect.width() * i as f32 / 32.0; let y = rect.top() + 80.0 + band as f32 * 17.0 + (x * 0.008 + time * 0.25 + band as f32).sin() * 24.0; egui::pos2(x,y) }).collect();
-                painter.add(egui::Shape::line(points, egui::Stroke::new(14.0, egui::Color32::from_rgba_unmultiplied(45, 220, 160, 12)))); }
-        }
-        if enabled("pile") && self.snow.pile.iter().any(|height| *height > 0.1) {
-            let mut points = Vec::with_capacity(self.snow.pile.len() + 2); points.push(egui::pos2(rect.left(), rect.bottom()));
-            for (i, height) in self.snow.pile.iter().enumerate() { points.push(egui::pos2(rect.left() + i as f32 * cell, rect.bottom() - height)); }
-            points.push(egui::pos2(rect.right(), rect.bottom()));
-            painter.add(egui::Shape::convex_polygon(points, egui::Color32::from_rgb(220, 235, 248), egui::Stroke::NONE));
-        }
-        for flake in &self.snow.flakes {
-            if flake.gold { let color = egui::Color32::from_rgb(255, 179, 92); painter.circle_filled(egui::pos2(flake.x, flake.y), 4.0 + (time * 4.0).sin().abs(), color); }
-            else { painter.circle_filled(egui::pos2(flake.x, flake.y), flake.radius, egui::Color32::from_white_alpha(160)); }
-        }
-        if enabled("frost") { if let Some(mouse) = pointer { painter.circle_stroke(mouse, 26.0, egui::Stroke::new(1.5, egui::Color32::from_rgba_unmultiplied(190, 230, 255, 90))); } }
-    }
-
-    fn load_rebirth_frames(&mut self, ctx: &egui::Context) {
-        const STORYBOARD: &[u8] = include_bytes!("../design/anim-final-frames.png");
-        let Ok(sheet) = image::load_from_memory(STORYBOARD) else { return; };
-        let (width, height) = (sheet.width(), sheet.height());
-        let (cell_w, cell_h) = (width / 2, height / 4);
-        if cell_w == 0 || cell_h == 0 { return; }
-        for row in 0..4 {
-            for col in 0..2 {
-                let rgba = image::imageops::crop_imm(&sheet, col * cell_w, row * cell_h, cell_w, cell_h).to_image();
-                let size = [rgba.width() as usize, rgba.height() as usize];
-                let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-                self.rebirth_frames.push(ctx.load_texture(format!("rebirth-{row}-{col}"), color, egui::TextureOptions::LINEAR));
-            }
-        }
-    }
-
     fn finish_intro(&mut self) {
         self.intro = None;
         let mut changes = serde_json::Map::new();
@@ -751,12 +576,12 @@ impl State {
             Event::ServerStatus(value) => self.server_status = Some(value),
             Event::UpdateAvailable(value) => self.update = value,
             Event::BetaChecked(_) => {},
-            Event::PhotoSubmitted(_) | Event::GameStarted(_) | Event::Progress(_) | Event::JobFinished(_) | Event::GameClosed(_) => {}
+            Event::PhotoSubmitted(_) | Event::LoggedIn(_) | Event::Photo(..) | Event::GameStarted(_) | Event::Progress(_) | Event::JobFinished(_) | Event::GameClosed(_) => {}
         }
     }
 }
 
-fn prepare_and_launch(tx: &Sender<Event>) -> Result<(), String> {
+fn prepare_and_launch(tx: &Sender<Event>, solo: bool) -> Result<(), String> {
     use crate::events::{Status, Step};
     let report = |status| { let _ = tx.send(Event::Progress(status)); };
     let base = &config::get().server_url;
@@ -787,7 +612,7 @@ fn prepare_and_launch(tx: &Sender<Event>) -> Result<(), String> {
     crate::presence::report(base, &player, "play", config::VERSION);
     let settings = crate::settings::load();
     let ram_mb = settings.get("ramMb").and_then(serde_json::Value::as_u64).unwrap_or(6144).clamp(1024, u32::MAX as u64) as u32;
-    let server = if pack.auto_connect { pack.game_server().map(|s| crate::minecraft::Server { host: s.host.clone(), port: s.port }) } else { None };
+    let server = if pack.auto_connect && !solo { pack.game_server().map(|s| crate::minecraft::Server { host: s.host.clone(), port: s.port }) } else { None };
     report(Status::new(Step::Launch, "Lancement du jeu (le premier démarrage de NeoForge peut prendre quelques minutes)…"));
     let mut game = crate::minecraft::launch(&crate::paths::root(), &installed, &crate::minecraft::LaunchOptions {
         account: crate::minecraft::Account { name: account.name, uuid: account.uuid, access_token: account.access_token },

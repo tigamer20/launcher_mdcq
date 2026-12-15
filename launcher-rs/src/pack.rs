@@ -235,6 +235,9 @@ pub struct Photo {
     pub id: String,
     #[serde(deserialize_with = "lenient")]
     pub file: String,
+    /// The player who submitted the photo (credit pill), absent for photos added by an admin.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
 }
 
 /// pack.modpack: what the admin website activated (admin-panel/server.js activateModpack).

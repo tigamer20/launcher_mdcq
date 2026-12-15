@@ -70,7 +70,8 @@ const newId = () => crypto.randomBytes(8).toString('hex');
 
 /** The visible photos, for the public manifest: [{ id, file }] in display order. */
 function publicList() {
-  return data.photos.filter((p) => p.visible).map(({ id, file }) => ({ id, file }));
+  // `by`: the player who submitted the photo (shown as « Photo de … » in the launcher). Admin account names stay private.
+  return data.photos.filter((p) => p.visible).map(({ id, file, player }) => (player ? { id, file, by: player } : { id, file }));
 }
 
 /** For the admin website. */
