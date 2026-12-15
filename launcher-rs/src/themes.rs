@@ -349,7 +349,7 @@ impl Layer {
         Some(match map.get("type").and_then(Value::as_str)? {
             "particles" => Layer::Particles(Particles::from_map(map)?),
             "garland" => Layer::Garland { colors: colors(map.get("colors")) },
-            "fog" => Layer::Fog { color: map.get("color").and_then(parse_color).unwrap_or(DEFAULT_FOG.0), opacity: number(map.get("opacity"), 0.0, 1.0, DEFAULT_FOG.1) },
+            "fog" => Layer::Fog { color: map.get("color").and_then(parse_color).unwrap_or(DEFAULT_FOG.0), opacity: number(map.get("opacity"), 0.05, 1.0, DEFAULT_FOG.1) },
             "glow" => Layer::Glow {
                 corner: if map.get("corner").and_then(Value::as_str) == Some("top-left") { Corner::TopLeft } else { Corner::TopRight },
                 color: map.get("color").and_then(parse_color).unwrap_or(DEFAULT_GLOW),
@@ -678,5 +678,19 @@ mod tests {
         assert_eq!(parsed.active().map(|a| a.key().to_string()), Some("c-saint-jean".into()));
         let back: Themes = serde_json::from_value(serde_json::to_value(&parsed).unwrap()).unwrap();
         assert_eq!(back, parsed);
+    }
+}
+
+/// Cross-check with the admin site and the Electron launcher (same inputs, same sanitized output):
+/// ATM_XCHECK_IN=<JSON array of pack.themes values> ATM_XCHECK_OUT=<file> cargo test xcheck -- --ignored
+#[cfg(test)]
+mod xcheck {
+    #[test]
+    #[ignore]
+    fn xcheck() {
+        let (Ok(input), Ok(output)) = (std::env::var("ATM_XCHECK_IN"), std::env::var("ATM_XCHECK_OUT")) else { return };
+        let cases: Vec<serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(input).unwrap()).unwrap();
+        let out: Vec<serde_json::Value> = cases.iter().map(|v| super::Themes::from_value(v).to_value()).collect();
+        std::fs::write(output, serde_json::to_string(&out).unwrap()).unwrap();
     }
 }
