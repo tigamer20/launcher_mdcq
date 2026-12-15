@@ -9,7 +9,7 @@
   },
   "autoConnect": true,
   "maintenance": {
-    "enabled": true,
+    "enabled": false,
     "message": "Maintenance du launcher"
   },
   "syncDirs": [],
