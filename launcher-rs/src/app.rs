@@ -1,4 +1,5 @@
 //! Shared launcher state, the egui interface (app/*.rs) and the background workers it starts.
+mod rebirth;
 mod intro;
 mod theme;
 mod views;
