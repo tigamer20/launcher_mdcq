@@ -10,6 +10,7 @@
 #![allow(dead_code)]
 use super::canvas::Sprite;
 use super::common::{Rgba, Rng, CX, CY, H, W};
+use super::scene::Shard;
 use eframe::egui::{self, pos2, Color32, ColorImage, Rect, TextureHandle, TextureOptions};
 
 /// Indices into `ft`: the JS `FT` object keys.
@@ -34,16 +35,26 @@ pub struct TexImages {
     pub frost: ColorImage,
     /// The old launcher screenshot itself (JS `OLD`), 1000 x 620.
     pub old: ColorImage,
+    /// JS `ATLAS`: every shard pre-composited by `mkS(false)` / `mkS(true)` (JS 141-157).
+    pub shards: ShardAtlas,
 }
 
-/// `old_png`: bytes of `design/old-launcher.png`.
-pub fn build(old_png: &[u8]) -> TexImages {
+/// Shard sprites packed into pages (JS packs one 2048-wide atlas; pages keep each texture at most 2048 x 2048).
+pub struct ShardAtlas {
+    pub pages: Vec<ColorImage>,
+    /// Per shard (scene order): [unlit, lit] as (page, x, y, w, h) in pixels.
+    pub slots: Vec<[(usize, usize, usize, usize, usize); 2]>,
+}
+
+/// `old_png`: bytes of `design/old-launcher.png`; `shards`: the scene's shards (baked into the shard atlas).
+pub fn build(old_png: &[u8], shards: &[Shard]) -> TexImages {
     // JS 45-49: CK = white, ice, blue, mint, green (RGB table of JS 34)
     let rgb = CK_RGB;
     let spr_cv: Vec<Cv> = rgb.iter().map(|c| glow_sprite(*c, 48, true)).collect();
     let glo_cv: Vec<Cv> = rgb.iter().map(|c| glow_sprite(*c, 256, false)).collect();
     let old = decode_old(old_png);
     let old_cv = Cv::from_straight_rgba(old.0, old.1, &old.2);
+    let frost_cv = make_frost(&old_cv);
     TexImages {
         spr: std::array::from_fn(|i| spr_cv[i].to_image()),
         glo: std::array::from_fn(|i| glo_cv[i].to_image()),
@@ -55,8 +66,9 @@ pub fn build(old_png: &[u8]) -> TexImages {
             let (seed, lo, hi) = CURT_DEF[i];
             curtain(seed, lo, hi, &glo_cv).to_image()
         }),
-        frost: make_frost(&old_cv).to_image(),
+        frost: frost_cv.to_image(),
         old: ColorImage::from_rgba_unmultiplied([old.0, old.1], &old.2),
+        shards: shard_atlas(&frost_cv, shards),
     }
 }
 
@@ -70,6 +82,8 @@ pub struct Textures {
     pub curt: [Sprite; 3],
     pub frost: Sprite,
     pub old: Sprite,
+    /// Per shard (scene order): [unlit, lit] sub-sprites of the shard atlas.
+    pub shards: Vec<[Sprite; 2]>,
     /// Keeps the GPU textures alive.
     pub handles: Vec<TextureHandle>,
 }
@@ -84,7 +98,7 @@ pub fn upload(ctx: &egui::Context, images: TexImages) -> Textures {
         handles.push(handle);
         s
     };
-    let TexImages { spr, glo, dark, ft, ray, curt, frost, old } = images;
+    let TexImages { spr, glo, dark, ft, ray, curt, frost, old, shards: atlas } = images;
     let mut i = 0;
     let spr = spr.map(|img| { i += 1; up(format!("rebirth-spr-{i}"), img) });
     let mut i = 0;
@@ -97,7 +111,19 @@ pub fn upload(ctx: &egui::Context, images: TexImages) -> Textures {
     let curt = curt.map(|img| { i += 1; up(format!("rebirth-curt-{i}"), img) });
     let frost = up("rebirth-frost".into(), frost);
     let old = up("rebirth-old".into(), old);
-    Textures { spr, glo, dark, ft, ray, curt, frost, old, handles }
+    let pages: Vec<Sprite> = atlas.pages.into_iter().enumerate().map(|(i, img)| up(format!("rebirth-shards-{i}"), img)).collect();
+    let shards = atlas
+        .slots
+        .iter()
+        .map(|slot| {
+            slot.map(|(page, x, y, w, h)| {
+                let pg = pages.get(page).copied().unwrap_or(Sprite { id: egui::TextureId::default(), uv: Rect::NOTHING, w: 1.0, h: 1.0 });
+                let (u, v) = (x as f32 / pg.w, y as f32 / pg.h);
+                Sprite { id: pg.id, uv: Rect::from_min_max(pos2(u, v), pos2(u + w as f32 / pg.w, v + h as f32 / pg.h)), w: w as f32, h: h as f32 }
+            })
+        })
+        .collect();
+    Textures { spr, glo, dark, ft, ray, curt, frost, old, shards, handles }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -333,6 +359,12 @@ fn make_frost(img: &Cv) -> Cv {
 }
 
 /// Decode the old launcher screenshot to straight RGBA8 at 1000 x 620; a night-blue placeholder if it is unreadable.
+/// The old launcher screenshot alone (JS `OLD`), decoded synchronously: shown while the other textures are built.
+pub fn old_image(old_png: &[u8]) -> ColorImage {
+    let (w, h, rgba) = decode_old(old_png);
+    ColorImage::from_rgba_unmultiplied([w, h], &rgba)
+}
+
 fn decode_old(png: &[u8]) -> (usize, usize, Vec<u8>) {
     let (w, h) = (W as u32, H as u32);
     match image::load_from_memory(png) {
@@ -434,10 +466,10 @@ impl Mask {
 
 /// A Canvas2D-like f32 premultiplied buffer with globalAlpha and globalCompositeOperation.
 #[derive(Clone)]
-struct Cv { w: usize, h: usize, px: Vec<Px4>, alpha: f32, op: Op }
+struct Cv { w: usize, h: usize, px: Vec<Px4>, alpha: f32, op: Op, clip: Option<Vec<f32>> }
 
 impl Cv {
-    fn new(w: usize, h: usize) -> Self { Cv { w, h, px: vec![[0.0; 4]; w * h], alpha: 1.0, op: Op::Over } }
+    fn new(w: usize, h: usize) -> Self { Cv { w, h, px: vec![[0.0; 4]; w * h], alpha: 1.0, op: Op::Over, clip: None } }
 
     fn from_straight_rgba(w: usize, h: usize, rgba: &[u8]) -> Self {
         let mut c = Cv::new(w, h);
@@ -500,9 +532,10 @@ impl Cv {
         for my in 0..m.h {
             let y = m.y0 + my;
             for mx in 0..m.w {
-                let cov = m.cov[my * m.w + mx] * alpha;
-                if cov <= 0.0 { continue; }
                 let x = m.x0 + mx;
+                let clip = self.clip.as_ref().map_or(1.0, |c| c[y * self.w + x]);
+                let cov = m.cov[my * m.w + mx] * alpha * clip;
+                if cov <= 0.0 { continue; }
                 let c = fill.at(x as f32 + 0.5, y as f32 + 0.5);
                 self.put(y * self.w + x, [c[0] * cov, c[1] * cov, c[2] * cov, c[3] * cov]);
             }
@@ -528,10 +561,15 @@ impl Cv {
 
     /// Fill a closed polygon (non-zero rule): 4 sub-scanlines per row, exact horizontal span coverage.
     fn fill_poly(&mut self, pts: &[[f32; 2]], fill: &Fill) {
-        if pts.len() < 3 { return; }
+        if let Some(m) = self.poly_mask(pts) { self.paint_mask(&m, fill); }
+    }
+
+    /// Coverage mask of a closed polygon (non-zero rule), see `fill_poly`.
+    fn poly_mask(&self, pts: &[[f32; 2]]) -> Option<Mask> {
+        if pts.len() < 3 { return None; }
         let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
         for p in pts { x0 = x0.min(p[0]); y0 = y0.min(p[1]); x1 = x1.max(p[0]); y1 = y1.max(p[1]); }
-        let Some(mut m) = Mask::new(self.w, self.h, x0, y0, x1, y1) else { return };
+        let mut m = Mask::new(self.w, self.h, x0, y0, x1, y1)?;
         let mut xs: Vec<(f32, i32)> = Vec::new();
         for my in 0..m.h {
             for k in 0..4 {
@@ -554,7 +592,7 @@ impl Cv {
                 }
             }
         }
-        self.paint_mask(&m, fill);
+        Some(m)
     }
 
     /// Stroke one path: the coverage of all its segments is unioned (max) so overlaps do not double the alpha,
@@ -607,11 +645,12 @@ impl Cv {
             let v = (py + 0.5 - dy) / dh * sh;
             let cy = overlap(py, py + 1.0, dy, dy + dh) * self.alpha;
             for (mx, &(u, cx)) in cols.iter().enumerate() {
-                let cov = cx * cy;
+                let i = (m.y0 + my) * self.w + m.x0 + mx;
+                let cov = cx * cy * self.clip.as_ref().map_or(1.0, |c| c[i]);
                 if cov <= 0.0 { continue; }
                 let s = img.sample(u, v);
                 if s[3] <= 0.0 { continue; }
-                self.put((m.y0 + my) * self.w + m.x0 + mx, [s[0] * cov, s[1] * cov, s[2] * cov, s[3] * cov]);
+                self.put(i, [s[0] * cov, s[1] * cov, s[2] * cov, s[3] * cov]);
             }
         }
     }
@@ -663,6 +702,89 @@ fn seg_cov(m: &mut Mask, s: &Seg, hw: f32) {
             if c > *slot { *slot = c; }
         }
     }
+}
+
+/// JS 141-148 mkS(lit): FROST clipped to the stage rect and the shard polygon, then the overlay fills and the outline,
+/// composited source-over into one sprite of the shard's bbox (bx, by, bw, bh).
+fn shard_sprite(frost: &Cv, sh: &Shard, lit: bool) -> Cv {
+    let (w, h) = (sh.bw.max(1.0) as usize, sh.bh.max(1.0) as usize);
+    let (bx, by) = (sh.bx, sh.by);
+    let mut x = Cv::new(w, h);
+    // JS 141-142: rect(0,0,W,H) clip, then the polygon clip (anti-aliased masks multiply)
+    let local: Vec<[f32; 2]> = sh.poly.iter().map(|p| [p[0] - bx, p[1] - by]).collect();
+    let mut clip = vec![0.0f32; w * h];
+    if let Some(m) = x.poly_mask(&local) {
+        for my in 0..m.h {
+            let py = (m.y0 + my) as f32;
+            let cy = overlap(py, py + 1.0, -by, H - by);
+            for mx in 0..m.w {
+                let px = (m.x0 + mx) as f32;
+                let cx = overlap(px, px + 1.0, -bx, W - bx);
+                clip[(m.y0 + my) * w + m.x0 + mx] = m.cov[my * m.w + mx].min(1.0) * cx * cy;
+            }
+        }
+    }
+    x.clip = Some(clip);
+    // JS 143
+    x.draw_image(frost, -bx, -by, W, H);
+    let (wf, hf) = (w as f32, h as f32);
+    let n = local.len();
+    let segs: Vec<Seg> = (0..n)
+        .map(|i| {
+            let (p, q) = (local[i], local[(i + 1) % n]);
+            Seg::new(p[0] as f64, p[1] as f64, q[0] as f64, q[1] as f64, true, true)
+        })
+        .collect();
+    if lit {
+        // JS 144-145
+        x.fill_rect(0.0, 0.0, wf, hf, &Fill::Solid(rgba(215, 240, 255, 0.16)));
+        let stops = [(0.0, rgba(255, 255, 255, 0.5)), (0.5, rgba(160, 220, 255, 0.05)), (1.0, rgba(125, 255, 178, 0.25))];
+        x.fill_rect(0.0, 0.0, wf, hf, &Fill::Linear { x0: 0.0, y0: 0.0, x1: wf, y1: hf, stops: &stops });
+        x.stroke(&segs, 3.0, &Fill::Solid(rgba(255, 255, 255, 0.95)));
+    } else {
+        // JS 146-147
+        let stops = [(0.0, rgba(255, 255, 255, 0.22)), (0.5, rgba(255, 255, 255, 0.0)), (1.0, rgba(180, 220, 255, 0.14))];
+        x.fill_rect(0.0, 0.0, wf, hf, &Fill::Linear { x0: 0.0, y0: 0.0, x1: wf, y1: hf, stops: &stops });
+        x.stroke(&segs, 2.2, &Fill::Solid(rgba(230, 248, 255, 0.7)));
+    }
+    x.clip = None;
+    x
+}
+
+/// JS 155-157: shelf-pack every shard's [unlit, lit] pair, tallest first, with a 1 px gap. Pages are 2048 x 2048
+/// (the JS single atlas would exceed some GPUs' texture limit once doubled).
+fn shard_atlas(frost: &Cv, shards: &[Shard]) -> ShardAtlas {
+    const AW: usize = 2048;
+    const AH: usize = 2048;
+    let sprites: Vec<[Cv; 2]> = shards.iter().map(|sh| [shard_sprite(frost, sh, false), shard_sprite(frost, sh, true)]).collect();
+    let mut order: Vec<usize> = (0..sprites.len()).collect();
+    order.sort_by(|&a, &b| sprites[b][0].h.cmp(&sprites[a][0].h));
+    let mut slots = vec![[(0, 0, 0, 0, 0); 2]; sprites.len()];
+    let (mut page, mut ax, mut ay, mut rh) = (0usize, 0usize, 0usize, 0usize);
+    let mut used: Vec<usize> = vec![0];
+    for &i in &order {
+        let (w, h) = (sprites[i][0].w, sprites[i][0].h);
+        let iw = (2 * (w + 1)).min(AW);
+        if ax + iw > AW { ax = 0; ay += rh; rh = 0; }
+        if ay + h + 1 > AH { page += 1; used.push(0); ax = 0; ay = 0; rh = 0; }
+        slots[i] = [(page, ax, ay, w, h), (page, ax + w + 1, ay, w, h)];
+        ax += iw;
+        rh = rh.max(h + 1);
+        used[page] = used[page].max(ay + rh);
+    }
+    let mut pages: Vec<Cv> = used.iter().map(|&hh| Cv::new(AW, hh.clamp(1, AH))).collect();
+    for (i, pair) in sprites.iter().enumerate() {
+        for (k, sp) in pair.iter().enumerate() {
+            let (pg, x0, y0, w, h) = slots[i][k];
+            let dst = &mut pages[pg];
+            for yy in 0..h.min(dst.h.saturating_sub(y0)) {
+                for xx in 0..w.min(dst.w.saturating_sub(x0)) {
+                    dst.px[(y0 + yy) * dst.w + x0 + xx] = sp.px[yy * sp.w + xx];
+                }
+            }
+        }
+    }
+    ShardAtlas { pages: pages.iter().map(Cv::to_image).collect(), slots }
 }
 
 // W3C non-separable blend helpers (compositing spec, "saturation").
@@ -729,7 +851,7 @@ mod tests {
     fn feather_tip_clear_blade_visible() {
         for i in 0..5 {
             let f = feather_kind(i).to_image();
-            assert_eq!(f.size(), [48, 320]);
+            assert_eq!([f.width(), f.height()], [48, 320]);
             let top: f32 = (0..48).map(|x| alpha(&f, x, 0)).fold(0.0, f32::max);
             // the tip stop is at most .08 (FT C) and the blade is only a few px wide there
             assert!(top < 0.06, "feather {i} tip alpha {top}");
@@ -743,7 +865,7 @@ mod tests {
         let glo: Vec<Cv> = CK_RGB.iter().map(|c| glow_sprite(*c, 256, false)).collect();
         let a = curtain(11, GREEN, BLUE, &glo).to_image();
         let b = curtain(11, GREEN, BLUE, &glo).to_image();
-        assert_eq!(a.size(), [1024, 256]);
+        assert_eq!([a.width(), a.height()], [1024, 256]);
         assert_eq!(hash(&a), hash(&b));
         assert_ne!(hash(&a), hash(&curtain(23, MINT, ICE, &glo).to_image()));
         // fully faded at the top row and the bottom row, visible near the hem
@@ -759,7 +881,7 @@ mod tests {
         let old = decode_old(&png);
         let cv = Cv::from_straight_rgba(old.0, old.1, &old.2);
         let frost = make_frost(&cv).to_image();
-        assert_eq!(frost.size(), [1000, 620]);
+        assert_eq!([frost.width(), frost.height()], [1000, 620]);
         assert!(frost.pixels().iter().all(|p| p.a() == 255));
     }
 
@@ -775,14 +897,34 @@ mod tests {
         assert_eq!(to_fixed2(0.2049), 0.2);
     }
 
+    #[test]
+    fn shard_sprite_is_clipped_and_lit_is_brighter() {
+        let mut frost = Cv::new(W as usize, H as usize);
+        frost.fill_rect(0.0, 0.0, W, H, &Fill::Solid(rgba(150, 150, 150, 1.0)));
+        // a triangle crossing the left stage border: bbox like makeShards (floor(max(0,x0))-2 ...)
+        let sh = Shard { poly: vec![[-20.0, 10.0], [40.0, 10.0], [10.0, 50.0]], bx: -2.0, by: 8.0, bw: 44.0, bh: 44.0, ..Shard::default() };
+        let (u, l) = (shard_sprite(&frost, &sh, false), shard_sprite(&frost, &sh, true));
+        assert_eq!((u.w, u.h), (44, 44));
+        // outside the polygon (bottom-right corner) and left of the stage (x < 0) stay transparent
+        assert_eq!(u.px[43 * 44 + 43][3], 0.0);
+        assert_eq!(u.px[20 * 44][3], 0.0);
+        // inside: opaque, and the lit version is lighter but never above 1
+        let i = 15 * 44 + 14;
+        assert!(u.px[i][3] > 0.99 && l.px[i][0] > u.px[i][0] && l.px[i][0] <= 1.0);
+        let atlas = shard_atlas(&frost, &[sh.clone(), sh]);
+        assert_eq!(atlas.slots.len(), 2);
+        assert!(atlas.pages.iter().all(|p| p.width() <= 2048 && p.height() <= 2048));
+    }
+
     /// Writes every texture as PNG to the temp dir (unpremultiplied) for a visual check.
     #[test]
     #[ignore]
     fn dump_textures_png() {
         let png = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/design/old-launcher.png")).expect("old-launcher.png");
         let t0 = std::time::Instant::now();
-        let t = build(&png);
-        eprintln!("build: {:?}", t0.elapsed());
+        let scene = super::super::scene::Scene::build();
+        let t = build(&png, &scene.shards);
+        eprintln!("build: {:?}, {} shard page(s)", t0.elapsed(), t.shards.pages.len());
         let dir = std::env::temp_dir().join("rebirth-tex");
         std::fs::create_dir_all(&dir).expect("dir");
         let save = |name: &str, img: &ColorImage| {
@@ -798,6 +940,7 @@ mod tests {
         save("ray", &t.ray);
         save("frost", &t.frost);
         save("old", &t.old);
+        for (i, img) in t.shards.pages.iter().enumerate() { save(&format!("shards{i}"), img); }
         eprintln!("written to {}", dir.display());
     }
 }

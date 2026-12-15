@@ -1,7 +1,7 @@
 //! JS `render(t)` sections 1-9, the shake/zoom setup and the skip link (anim-source.js lines 310-495).
 //!
 //! Differences from the JS (the animation is a foreground layer over the LIVE launcher):
-//! - Shards are not atlas images: each one textures its polygon from FROST and paints the JS `mkS` overlays itself.
+//! - Shards use the JS `mkS` sprites, pre-composited on the CPU (`tex::ShardAtlas`) and drawn once each.
 //! - Section 6b draws no image: every opaque background drawn before it (night fill, sky, stars, aurora) and the
 //!   additive 6a field/crown stay OUTSIDE the iris circle, so the real launcher shows through; once the iris is fully
 //!   open (`fullNew`) nothing opaque is drawn at all.
@@ -19,6 +19,10 @@ const I_ICE: usize = 1;
 const I_BLUE: usize = 2;
 const I_MINT: usize = 3;
 const I_GREEN: usize = 4;
+
+/// JS 492: the skip link.
+pub(super) const SKIP_LABEL: &str = "Passer l'animation ›";
+pub(super) const SKIP_SIZE: f32 = 13.0;
 
 /// The JS `render` locals shared by the sections.
 struct Fr {
@@ -138,16 +142,18 @@ pub fn render(cv: &mut Canvas, a: &Assets, f: &Frame) -> Vec<Hit> {
     card::draw_card(cv, a, f, &mut hits);
     cv.set_shake(0.0, 0.0);
     cv.t0();
-    // JS 492-493: skip link
+    // JS 492-493: skip link, anchored to the bottom-right corner of the VISIBLE stage (the JS stage was always exactly
+    // 1000 x 620; here the "cover" fit crops it when the window has another aspect ratio).
     if f.interactive && t < T_DIM {
-        let label = "Passer l'animation ›";
-        let size = 13.0;
+        let (label, size) = (SKIP_LABEL, SKIP_SIZE);
         let w = cv.measure_text(label, size, FontWeight::Semi);
+        let (_, _, vx1, vy1) = cv.visible_stage();
+        let (vx1, vy1) = (vx1.min(W), vy1.min(H));
         cv.set_blend(Blend::Over);
         cv.set_alpha(if f.hover == Some(HitId::Skip) { 1.0 } else { 0.55 });
-        cv.fill_text(label, W - 24.0 - w, H - 26.0, size, FontWeight::Semi, Align::Left, col::WHITE);
+        cv.fill_text(label, vx1 - 24.0 - w, vy1 - 26.0, size, FontWeight::Semi, Align::Left, col::WHITE);
         cv.set_alpha(1.0);
-        hits.push(Hit { id: HitId::Skip, x: W - 170.0, y: H - 42.0, w: 150.0, h: 32.0 });
+        hits.push(Hit { id: HitId::Skip, x: vx1 - 170.0, y: vy1 - 42.0, w: 150.0, h: 32.0 });
     }
     hits
 }
@@ -453,7 +459,7 @@ fn shards(cv: &mut Canvas, a: &Assets, c: &Fr) {
         if pass == 1 {
             cv.set_blend(Blend::Lighter);
         }
-        for sh in &a.scene.shards {
+        for (i, sh) in a.scene.shards.iter().enumerate() {
             let k = cl01((t - sh.s0) / sh.dur);
             if k >= 1.0 {
                 continue;
@@ -480,7 +486,7 @@ fn shards(cv: &mut Canvas, a: &Assets, c: &Fr) {
                 cv.t(co * sx, si * sx, -si * sy, co * sy, px, py);
                 if pass == 0 {
                     cv.set_alpha(1.0 - sstep(0.84, 1.0, k));
-                    draw_shard(cv, a, sh, cs < 0.0);
+                    draw_shard(cv, a, i, sh, cs < 0.0);
                 } else {
                     let lit = if gi == 0 {
                         0.28 * e * e + 0.45 * (1.0 - cs.abs()).powi(3) * (hit * 3.0).min(1.0)
@@ -490,7 +496,7 @@ fn shards(cv: &mut Canvas, a: &Assets, c: &Fr) {
                     let al = clamp(lit, 0.0, 1.0) * (1.0 - sstep(0.85, 1.0, k));
                     if al > 0.1 {
                         cv.set_alpha(al);
-                        draw_shard(cv, a, sh, true);
+                        draw_shard(cv, a, i, sh, true);
                     }
                 }
             }
@@ -509,92 +515,12 @@ fn shards(cv: &mut Canvas, a: &Assets, c: &Fr) {
     cv.t0();
 }
 
-/// One shard under the current transform, in coordinates relative to its centre (JS `mkS(lit)`, lines 141-148, drawn
-/// at (ox, oy) like the atlas sub-image). The polygon is clipped to the stage like the JS `rect(0,0,W,H); clip()`.
-fn draw_shard(cv: &mut Canvas, a: &Assets, sh: &Shard, lit: bool) {
-    let poly = clip_to_stage(&sh.poly);
-    if poly.len() < 3 {
-        return;
-    }
-    let rel: Vec<[f32; 2]> = poly.iter().map(|p| [p[0] - sh.cx, p[1] - sh.cy]).collect();
-    cv.draw_image_in_polygon(&a.tex.frost, -sh.cx, -sh.cy, W, H, &rel);
-    let (ox, oy) = (sh.bx - sh.cx, sh.by - sh.cy);
-    let grad = |stops: Vec<(f32, Rgba)>| Paint::Linear { x0: ox, y0: oy, x1: ox + sh.bw, y1: oy + sh.bh, stops };
-    let fill_poly = |cv: &mut Canvas, paint: &Paint| {
-        polyline(cv, &rel);
-        cv.close_path();
-        cv.fill(paint);
-    };
-    let (edge, lw) = if lit {
-        fill_poly(cv, &solid(Rgba::rgba(215, 240, 255, 0.16)));
-        fill_poly(
-            cv,
-            &grad(vec![
-                (0.0, Rgba::rgba(255, 255, 255, 0.5)),
-                (0.5, Rgba::rgba(160, 220, 255, 0.05)),
-                (1.0, Rgba::rgba(125, 255, 178, 0.25)),
-            ]),
-        );
-        // JS lineWidth 3, half of it clipped away by the polygon
-        (Rgba::rgba(255, 255, 255, 0.95), 1.5)
-    } else {
-        fill_poly(
-            cv,
-            &grad(vec![
-                (0.0, Rgba::rgba(255, 255, 255, 0.22)),
-                (0.5, Rgba::rgba(255, 255, 255, 0.0)),
-                (1.0, Rgba::rgba(180, 220, 255, 0.14)),
-            ]),
-        );
-        // JS lineWidth 2.2, half of it clipped away by the polygon
-        (Rgba::rgba(230, 248, 255, 0.7), 1.1)
-    };
-    // Outline, except the edges created by the stage clip (the JS clip hides the stroke there).
-    cv.begin_path();
-    let n = poly.len();
-    for i in 0..n {
-        let (p, q) = (poly[i], poly[(i + 1) % n]);
-        if on_same_stage_border(p, q) {
-            continue;
-        }
-        cv.move_to(rel[i][0], rel[i][1]);
-        cv.line_to(rel[(i + 1) % n][0], rel[(i + 1) % n][1]);
-    }
-    cv.set_line_width(lw);
-    cv.stroke(&solid(edge));
-}
-
-fn on_same_stage_border(p: [f32; 2], q: [f32; 2]) -> bool {
-    (p[0] == 0.0 && q[0] == 0.0) || (p[0] == W && q[0] == W) || (p[1] == 0.0 && q[1] == 0.0) || (p[1] == H && q[1] == H)
-}
-
-/// Sutherland-Hodgman clip of a polygon to the stage rect (0..W, 0..H). Points created on a border get the exact
-/// border coordinate so `on_same_stage_border` can recognise the cut edges.
-fn clip_to_stage(poly: &[[f32; 2]]) -> Vec<[f32; 2]> {
-    let mut out = poly.to_vec();
-    for &(ax, b, keep_ge) in &[(0usize, 0.0f32, true), (0, W, false), (1, 0.0, true), (1, H, false)] {
-        let inp = std::mem::take(&mut out);
-        let n = inp.len();
-        if n == 0 {
-            break;
-        }
-        let inside = |p: &[f32; 2]| if keep_ge { p[ax] >= b } else { p[ax] <= b };
-        for i in 0..n {
-            let cur = inp[i];
-            let prev = inp[(i + n - 1) % n];
-            let (ci, pi) = (inside(&cur), inside(&prev));
-            if ci != pi {
-                let s = (b - prev[ax]) / (cur[ax] - prev[ax]);
-                let mut q = [prev[0] + (cur[0] - prev[0]) * s, prev[1] + (cur[1] - prev[1]) * s];
-                q[ax] = b;
-                out.push(q);
-            }
-            if ci {
-                out.push(cur);
-            }
-        }
-    }
-    out
+/// One shard under the current transform: its pre-composited atlas sprite (JS `mkS(lit)`, 141-148) drawn once at
+/// (ox, oy) = (bx - cx, by - cy), like JS 404/406 `drawImage(ATLAS, ax, ay|ly, w, h, ox, oy, w, h)`.
+fn draw_shard(cv: &mut Canvas, a: &Assets, i: usize, sh: &Shard, lit: bool) {
+    let Some(pair) = a.tex.shards.get(i) else { return };
+    let s = &pair[lit as usize];
+    cv.draw_image(s, sh.bx - sh.cx, sh.by - sh.cy, s.w, s.h);
 }
 
 /// Section 4 (JS 411-421): singularity core (glow, orbiting arcs, converging rays, horizon streak, boom ring).
@@ -924,37 +850,4 @@ fn particles(cv: &mut Canvas, a: &Assets, c: &Fr) {
     }
     cv.set_alpha(1.0);
     cv.set_blend(Blend::Over);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn clip_keeps_inner_polygon() {
-        let p = vec![[10.0, 10.0], [50.0, 10.0], [30.0, 40.0]];
-        assert_eq!(clip_to_stage(&p), p);
-    }
-
-    #[test]
-    fn clip_cuts_at_borders_exactly() {
-        let p = vec![[-20.0, 100.0], [100.0, 100.0], [100.0, -50.0]];
-        let q = clip_to_stage(&p);
-        assert!(q.iter().all(|v| v[0] >= 0.0 && v[0] <= W && v[1] >= 0.0 && v[1] <= H));
-        // the two cuts create edges lying on x = 0 or y = 0
-        let n = q.len();
-        let cut_edges = (0..n).filter(|&i| on_same_stage_border(q[i], q[(i + 1) % n])).count();
-        assert!(cut_edges >= 1, "{q:?}");
-        let outside = vec![[-30.0, -30.0], [-10.0, -30.0], [-20.0, -5.0]];
-        assert!(clip_to_stage(&outside).is_empty());
-    }
-
-    #[test]
-    fn clip_square_covering_stage_gives_stage() {
-        let p = vec![[-100.0, -100.0], [W + 100.0, -100.0], [W + 100.0, H + 100.0], [-100.0, H + 100.0]];
-        let q = clip_to_stage(&p);
-        assert_eq!(q.len(), 4);
-        let n = q.len();
-        assert!((0..n).all(|i| on_same_stage_border(q[i], q[(i + 1) % n])));
-    }
 }

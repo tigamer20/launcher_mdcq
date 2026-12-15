@@ -1,9 +1,14 @@
 //! First open after the update: locked launcher (3 s after loading), rebirth animation, then the guided tour.
-use super::rebirth::{self, canvas::Canvas, common::{T_DIM, T_END, T_HOLD, T_OUT}, scene::Scene, tex, Assets, Frame, Hit, HitId};
+use super::rebirth::{self, canvas::{Canvas, Paint, Sprite}, common::{col, H, T_DIM, T_END, T_HOLD, T_OUT, W}, scene::Scene, tex, Assets, Frame, Hit, HitId};
 use super::theme::{self, font, Weight};
 use super::{Intro, LauncherApp, Tab, REBIRTH_DELAY};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, Rect, Sense, Stroke};
 use std::sync::mpsc::{self, Receiver};
+
+const OLD_PNG: &[u8] = include_bytes!("../../design/old-launcher.png");
+/// JS 718: the timeline advances by the frame time clamped to 0.1 s, so a stall (texture upload, window drag or
+/// minimise, driver hitch) slows the animation down instead of skipping part of it.
+const MAX_DT: f64 = 0.1;
 
 const TOUR: [(&str, &str, &str); 4] = [
     ("cta", "Ton bouton principal", "Il s'adapte à ta situation : installer, mettre à jour ou jouer. Un seul clic suffit."),
@@ -14,9 +19,10 @@ const TOUR: [(&str, &str, &str); 4] = [
 
 impl LauncherApp {
     /// True while the launcher must ignore the player (waiting before the animation, the animation itself).
-    pub(super) fn intro_locks_input(&mut self, now: f64) -> bool {
+    pub(super) fn intro_locks_input(&mut self, _now: f64) -> bool {
         if self.intro == Some(Intro::Waiting) {
-            if self.loaded_at.is_some_and(|loaded| now - loaded >= REBIRTH_DELAY) {
+            // JS waitT: counted (clamped frame time) once the launcher is loaded and the animation is ready
+            if self.rebirth.wait_t >= REBIRTH_DELAY {
                 self.intro = Some(Intro::Rebirth);
                 self.rebirth_started = None;
             }
@@ -25,22 +31,44 @@ impl LauncherApp {
         matches!(self.intro, Some(Intro::Rebirth | Intro::Tutorial(_)))
     }
 
+    /// Dev settings: replay the animation (`full`: with the 3 s locked wait first, like the first open).
+    pub(super) fn replay_rebirth(&mut self, full: bool, now: f64) {
+        self.tab = Tab::Home;
+        self.intro = Some(if full { Intro::Waiting } else { Intro::Rebirth });
+        self.rebirth_started = None;
+        self.rebirth.wait_t = 0.0;
+        self.rebirth.last_now = None;
+        if full { self.loaded_at = Some(now); }
+    }
+
     pub(super) fn view_intro(&mut self, ctx: &egui::Context, now: f64) {
         let Some(intro) = self.intro else { return };
         let rect = ctx.content_rect();
         match intro {
             Intro::Waiting => {
                 self.ensure_rebirth_assets(ctx);
-                // An invisible layer over everything: no click, drag or key reaches the launcher. Once the animation
-                // is ready it shows its first frame (the old launcher, about to freeze).
+                let dt = self.rebirth.tick(now);
+                if self.loaded_at.is_some() && self.rebirth.assets.is_some() { self.rebirth.wait_t += dt; }
+                if self.rebirth.assets.is_none() && self.rebirth.early_old.is_none() {
+                    // The old launcher must cover the new one from the first frame (JS phase 'wait' draws render(0)).
+                    let handle = ctx.load_texture("rebirth-old-early", tex::old_image(OLD_PNG), egui::TextureOptions::LINEAR);
+                    self.rebirth.early_old = Some(handle);
+                }
+                // An invisible layer over everything: no click, drag or key reaches the launcher. It shows the
+                // animation's first frame (the old launcher, about to freeze).
                 egui::Area::new(egui::Id::unique("intro-lock")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
                     ui.allocate_rect(rect, Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::Progress);
+                    let mut cv = Canvas::new(ctx, rect);
                     if let Some(assets) = &self.rebirth.assets {
                         let frame = Frame { t: 0.0, lt: 0.0, interactive: false, hover: None, land: [29.0, 20.0], wordmark: [40.0, 6.0, 110.0, 28.0] };
-                        let mut cv = Canvas::new(ctx, rect);
                         rebirth::render(&mut cv, assets, &frame);
-                        ui.painter().extend(cv.finish());
+                    } else if let Some(handle) = &self.rebirth.early_old {
+                        let [w, h] = handle.resolution();
+                        let old = Sprite { id: handle.id(), uv: Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), w: w as f32, h: h as f32 };
+                        cv.fill_rect(-80.0, -80.0, W + 160.0, H + 160.0, &Paint::Solid(col::NIGHT));
+                        cv.draw_image(&old, 0.0, 0.0, W, H);
                     }
+                    ui.painter().extend(cv.finish());
                 });
                 ctx.memory_mut(|m| m.stop_text_input());
                 if self.rebirth.assets.is_some() { ctx.request_repaint(); } else { ctx.request_repaint_after(std::time::Duration::from_millis(50)); }
@@ -63,8 +91,11 @@ impl LauncherApp {
         if let Some(receiver) = &self.rebirth.loading {
             match receiver.try_recv() {
                 Ok((images, scene)) => {
-                    self.rebirth.assets = Some(Assets { tex: tex::upload(ctx, images), scene });
+                    let assets = Assets { tex: tex::upload(ctx, images), scene };
+                    prewarm_text(ctx, &assets);
+                    self.rebirth.assets = Some(assets);
                     self.rebirth.loading = None;
+                    self.rebirth.early_old = None;
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => self.rebirth.loading = None,
@@ -74,8 +105,8 @@ impl LauncherApp {
         let (sender, receiver) = mpsc::channel();
         let repaint = ctx.clone();
         let spawned = std::thread::Builder::new().name("rebirth-assets".into()).spawn(move || {
-            let images = tex::build(include_bytes!("../../design/old-launcher.png"));
             let scene = Scene::build();
+            let images = tex::build(OLD_PNG, &scene.shards);
             let _ = sender.send((images, scene));
             repaint.request_repaint();
         });
@@ -95,6 +126,7 @@ impl LauncherApp {
     fn view_rebirth(&mut self, ctx: &egui::Context, rect: Rect, now: f64) {
         ctx.memory_mut(|m| m.stop_text_input());
         ctx.request_repaint();
+        let dt = self.rebirth.tick(now) as f32;
         let Some(assets) = self.rebirth.assets.take() else {
             // Still building: keep the launcher locked until the first frame can be drawn.
             egui::Area::new(egui::Id::unique("intro-lock")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
@@ -103,21 +135,24 @@ impl LauncherApp {
             return;
         };
         if self.rebirth_started.is_none() {
-            // A new run (first time, or replayed from the dev settings).
+            // A new run (first time, or replayed from the dev settings): JS playT = 0 (LT keeps running in the JS;
+            // here it restarts with the run, it only drives ambient motion).
             self.rebirth_started = Some(now);
-            self.rebirth.live_start = now;
+            self.rebirth.play_t = 0.0;
+            self.rebirth.lt = 0.0;
             self.rebirth.exit = None;
             self.rebirth.hover = None;
+        } else {
+            self.rebirth.play_t += dt;
+            self.rebirth.lt += dt;
         }
-        let start = self.rebirth_started.unwrap_or(now);
-        let elapsed = (now - start).max(0.0) as f32;
-        let lt = (now - self.rebirth.live_start).max(0.0) as f32;
         // JS frame(): 'anim' clamps the timeline on the card, 'exit' runs from T_OUT to T_END + .4.
+        let play_t = self.rebirth.play_t;
         let (mut t, choosing) = match self.rebirth.exit {
-            None => (elapsed.min(T_HOLD), true),
-            Some((at, _)) => ((T_OUT + (now - at).max(0.0) as f32).min(T_END + 0.4), false),
+            None => (play_t.min(T_HOLD), true),
+            Some((at, _)) => ((T_OUT + (play_t - at).max(0.0)).min(T_END + 0.4), false),
         };
-        let mut lt = lt;
+        let mut lt = self.rebirth.lt;
         if let Some(freeze) = freeze_time() { t = freeze; lt = freeze; }
 
         let perf = perf_enabled().then(std::time::Instant::now);
@@ -144,14 +179,14 @@ impl LauncherApp {
             hit_at(&hits, x, y)
         });
         match clicked {
-            Some(HitId::Skip) if choosing => self.rebirth_started = Some(now - T_DIM as f64),
-            Some(choice @ (HitId::Tour | HitId::No)) if choosing => self.rebirth.exit = Some((now, choice)),
+            Some(HitId::Skip) if choosing => self.rebirth.play_t = T_DIM,
+            Some(choice @ (HitId::Tour | HitId::No)) if choosing => self.rebirth.exit = Some((self.rebirth.play_t, choice)),
             _ => {}
         }
         self.rebirth.assets = Some(assets);
         // The animation never closes by itself: only the player's choice ends it, after the logo has landed.
         if let Some((at, choice)) = self.rebirth.exit {
-            if T_OUT + (now - at) as f32 >= T_END + 0.4 {
+            if T_OUT + (self.rebirth.play_t - at) >= T_END + 0.4 {
                 self.rebirth = RebirthState::default();
                 if choice == HitId::Tour { self.intro = Some(Intro::Tutorial(0)); } else { self.finish_intro(); }
             }
@@ -207,12 +242,36 @@ impl LauncherApp {
 pub(super) struct RebirthState {
     assets: Option<Assets>,
     loading: Option<Receiver<(tex::TexImages, Scene)>>,
-    /// Start of the live clock (stars, snow, breathing): not moved by "Passer l'animation".
-    live_start: f64,
-    /// When the player chose, and what (JS phase 'exit').
-    exit: Option<(f64, HitId)>,
+    /// The old launcher screenshot, shown during the wait until `assets` are ready.
+    early_old: Option<egui::TextureHandle>,
+    /// `now` of the previous frame (per-frame time step, clamped to MAX_DT).
+    last_now: Option<f64>,
+    /// JS waitT: locked wait before the animation starts.
+    wait_t: f64,
+    /// JS playT: timeline clock ("Passer l'animation" sets it to T_DIM).
+    play_t: f32,
+    /// JS LT: live clock (stars, snow, breathing), not moved by the skip.
+    lt: f32,
+    /// play_t when the player chose, and what (JS exitAt, phase 'exit').
+    exit: Option<(f32, HitId)>,
     hover: Option<HitId>,
     perf: Perf,
+}
+
+impl RebirthState {
+    /// Frame time since the previous call, clamped to MAX_DT (0 on the first frame, like the JS `last = 0`).
+    fn tick(&mut self, now: f64) -> f64 {
+        let dt = self.last_now.map_or(0.0, |last| (now - last).clamp(0.0, MAX_DT));
+        self.last_now = Some(now);
+        dt
+    }
+}
+
+/// Rasterise the glyphs of the card texts at their final sizes while the screen is still static (wait phase), so
+/// their first appearance does not grow the font atlas mid-animation.
+fn prewarm_text(ctx: &egui::Context, assets: &Assets) {
+    let cv = Canvas::new(ctx, ctx.content_rect());
+    rebirth::prewarm_text(&cv, assets);
 }
 
 /// Frame build timing for ATM_REBIRTH_PERF=1 (render + finish, printed to stderr every 120 frames).
