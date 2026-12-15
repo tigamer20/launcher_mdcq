@@ -33,12 +33,13 @@ async function github(url) {
 const versionOf = (release) => release.tag_name.replace(/^v/, '');
 
 /**
- * Looks for newer versions. Returns { official, beta } (each a release or null).
+ * Looks for newer versions. Returns { official, beta } (each a release or null), plus `releases` (the list read,
+ * used by bridge.handoffTarget for the one-open migration to the Rust launcher).
  * beta is only filled when beta updates are on and the dev version is newer than everything else.
  */
 // force: also return the latest official version when it is the current one (old ModdedQC app, see legacy.js).
 async function checkForUpdates({ repo, current, beta, force = false }) {
-  if (!repo) return { official: null, beta: null };
+  if (!repo) return { official: null, beta: null, releases: [] };
   const releases = (await (await github(`${GITHUB_API}/repos/${repo}/releases?per_page=30`)).json()).filter(
     (r) => !r.draft && /^v\d+\.\d+\.\d+(-dev)?$/.test(r.tag_name),
   );
@@ -50,6 +51,7 @@ async function checkForUpdates({ repo, current, beta, force = false }) {
       beta && dev && isNewer(versionOf(dev), current) && (!official || isNewer(versionOf(dev), versionOf(official)))
         ? dev
         : null,
+    releases,
   };
 }
 

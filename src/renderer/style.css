@@ -1060,6 +1060,23 @@ dialog input[type='text'] {
   color: var(--text);
 }
 
+/* "Le nouveau launcher arrive bientôt" (1.5.x): same thin band as the update banner, with a small tag */
+.rust-banner strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.rust-banner-tag {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(var(--accent-rgb), 0.22);
+  color: var(--accent-soft);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
 /* ---------- Live / YouTube recording (admin website) ---------- */
 .live-band {
   display: flex;

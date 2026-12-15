@@ -368,6 +368,8 @@ async function init() {
   $('leave-beta').hidden = !String(data.version).includes('-dev');
   $('beta-current').textContent = `v${data.version}`;
   $('beta-enabled').disabled = !state.settings.beta?.key;
+  // "Le nouveau launcher arrive bientôt": only before 2.0 (the Rust launcher), until the player hides it
+  $('rust-banner').hidden = Boolean(state.settings.rustBannerDismissed) || Number(String(data.version).split('.')[0]) >= 2;
 
   await loadPack();
 
@@ -638,6 +640,11 @@ window.launcher.onLauncherUpdate(({ version }) => {
   button.hidden = true;
   refreshButtons();
 });
+$('btn-rust-banner-close').onclick = () => {
+  $('rust-banner').hidden = true;
+  state.settings.rustBannerDismissed = true;
+  window.launcher.saveSettings({ rustBannerDismissed: true });
+};
 const restartForUpdate = () => window.launcher.checkUpdatesNow();
 $('btn-launcher-update').onclick = restartForUpdate;
 $('btn-update-now').onclick = restartForUpdate;

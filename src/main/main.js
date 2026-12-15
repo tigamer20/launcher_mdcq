@@ -16,6 +16,7 @@ const gamestats = require('./gamestats');
 const control = require('./control');
 const discord = require('./discord');
 const bridge = require('./bridge');
+const telemetry = require('./telemetry');
 
 const config = require('../../launcher.config.json');
 // Version of the files actually running (they can come from an update, see src/bootstrap.js).
@@ -31,6 +32,7 @@ const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 
 let win;
 let playing = false;
+let readyAt = Date.now(); // app ready (set in whenReady): the "start" event measures until the window is shown
 
 // Discord status: what the player is doing, with the server's player count from the last check (every 15 s).
 const discordState = { season: null, players: null, game: null }; // game: { startedAt, noServer }
@@ -83,6 +85,12 @@ function createWindow() {
     const settings = loadSettings();
     if (settings.maximized) win.maximize(); // opens the way the player left it
     win.show();
+    telemetry.track('start', { startupMs: Date.now() - readyAt });
+    // Silent compatibility test of the new (Rust) launcher, in the background once the window is up: at most once
+    // a day per build, never while a game is being installed or launched, never replaces anything (bridge.js).
+    setTimeout(() => {
+      bridge.maybeProbe({ version: VERSION, repo: config.updateRepo, loadSettings, saveSettings, isBusy: () => playing, telemetry });
+    }, 20_000);
     discord.setEnabled(settings.discordStatus);
     updateDiscord();
     updater.confirmCurrentVersion(VERSION); // this version starts fine: keep it
@@ -354,6 +362,15 @@ ipcMain.handle('open-folder', async () => {
   shell.openPath(dir);
 });
 
+// Errors that are not launcher problems (maintenance, ...): shown to the player, not reported to the telemetry.
+const expectedError = (message) => Object.assign(new Error(message), { expected: true });
+
+// Uncaught installation/launch errors go to the admin website's "Launcher" tab with a short code.
+function reportError(context, err) {
+  const code = telemetry.errorCode(context, err);
+  if (code) telemetry.track('error', { code, message: err?.message });
+}
+
 // Everything the game needs, in order: NeoForge (with Java + Minecraft), Minecraft's files, the modpack,
 // then the extra files from the admin website. Already-installed parts are only checked, so this is also
 // how updates are applied when the player clicks JOUER.
@@ -364,7 +381,7 @@ async function prepare(pack) {
     win?.webContents.send('status', state);
   };
   const mp = pack.modpack;
-  if (!mp?.manifestUrl) throw new Error("Le modpack n'est pas encore publié. Reviens un peu plus tard!");
+  if (!mp?.manifestUrl) throw expectedError("Le modpack n'est pas encore publié. Reviens un peu plus tard!");
   const gameDir = instanceDir(pack.season);
   fs.mkdirSync(gameDir, { recursive: true });
 
@@ -387,7 +404,7 @@ async function prepare(pack) {
 // allowMaintenance: the developer section can still start the game (without the server) to test the modpack.
 async function loadPackForGame({ allowMaintenance = false } = {}) {
   const pack = await files.fetchManifest(SERVER_URL);
-  if (pack.maintenance?.enabled && !allowMaintenance) throw new Error(pack.maintenance.message || 'Le serveur est en maintenance.');
+  if (pack.maintenance?.enabled && !allowMaintenance) throw expectedError(pack.maintenance.message || 'Le serveur est en maintenance.');
   return pack;
 }
 
@@ -399,6 +416,9 @@ ipcMain.handle('install', async () => {
   try {
     await prepare(await loadPackForGame());
     win.webContents.send('status', { step: 'done', text: 'Installation terminée!', progress: 1 });
+  } catch (err) {
+    reportError('install', err);
+    throw err;
   } finally {
     control.end();
     playing = false;
@@ -418,19 +438,21 @@ ipcMain.handle('play', async (_event, options = {}) => {
   if (playing) return;
   playing = true;
   const noServer = Boolean(options?.noServer);
+  const clickedAt = Date.now(); // "launch" event: time from JOUER to the game process start
   try {
     const settings = loadSettings();
     const pack = await loadPackForGame({ allowMaintenance: noServer });
     const { installed, gameDir } = await prepare(pack);
 
     status('Connexion au compte...', null);
-    if (await checkLoggedOut()) throw new Error('Ton compte a été déconnecté par un administrateur. Reconnecte-toi pour jouer.');
+    if (await checkLoggedOut()) throw expectedError('Ton compte a été déconnecté par un administrateur. Reconnecte-toi pour jouer.');
     const account = await auth.refresh(config.azureClientId);
     presence.report(SERVER_URL, account, 'play', VERSION);
 
     status('Lancement du jeu (le premier démarrage de NeoForge peut prendre quelques minutes)...', null);
     const server = !noServer && pack.autoConnect && pack.server;
     const child = minecraft.launch(ROOT, installed, { account, ramMb: settings.ramMb, server, gameDir });
+    telemetry.track('launch', { prepMs: Date.now() - clickedAt, solo: noServer });
     // Stats tab of the admin website: deaths and advancements read in the game chat (only on this server)
     gamestats.watch(child, {
       name: account.name,
@@ -445,12 +467,17 @@ ipcMain.handle('play', async (_event, options = {}) => {
     if (settings.hideOnLaunch) win.hide();
     else win.minimize();
 
-    child.on('error', (err) => finish(`Java n'a pas pu démarrer: ${err.message}`));
-    child.on('exit', (code) =>
-      finish(code === 0 ? null : `Le jeu s'est arrêté avec une erreur (code ${code}). Voir logs/launcher-latest.log`),
-    );
+    child.on('error', (err) => {
+      telemetry.track('error', { code: 'game_java_start', message: err.message });
+      finish(`Java n'a pas pu démarrer: ${err.message}`);
+    });
+    child.on('exit', (code) => {
+      if (code !== 0) telemetry.track('error', { code: 'game_exit', message: `code ${code}` });
+      finish(code === 0 ? null : `Le jeu s'est arrêté avec une erreur (code ${code}). Voir logs/launcher-latest.log`);
+    });
   } catch (err) {
     playing = false;
+    reportError('play', err);
     throw err;
   }
 });
@@ -496,7 +523,10 @@ function createUpdateWindow() {
 const withTimeout = (promise, ms) =>
   Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error('GitHub ne répond pas')), ms))]);
 
-/** Returns true when the launcher is restarting (or the installer took over). */
+/**
+ * Returns true when the launcher is restarting (or the installer took over), { handoff, splash } when the update
+ * found is a Rust-era release that this pre-2.0 launcher migrates to directly (bridge.js, one open), else false.
+ */
 async function startupUpdate() {
   if (!app.isPackaged && !process.env.ATM_FORCE_UPDATER) return false; // "npm start": no updates
   const splash = createUpdateWindow();
@@ -524,6 +554,33 @@ async function startupUpdate() {
       else saveSettings({ declinedBeta: updater.versionOf(found.beta) });
     }
     if (!target) target = found.official;
+
+    // One-open migration: rather than installing the Electron files of a 2.x release (then migrating at the next
+    // start), the bridge installs the Rust launcher now, in this same window. Only for a release the updater would
+    // install anyway (official, or the beta the player accepted): an official player never gets a beta.
+    const handoff = bridge.handoffTarget({
+      version: VERSION,
+      target,
+      releases: found.releases,
+      platform: process.platform,
+      declinedBeta: loadSettings().declinedBeta,
+    });
+    if (handoff) {
+      const check = bridge.shouldMigrate({
+        platform: process.platform,
+        isPackaged: app.isPackaged,
+        version: VERSION,
+        target: updater.versionOf(handoff),
+        env: process.env,
+        settings: loadSettings(),
+        isOldApp: legacy.isOldApp(),
+      });
+      // When it can't migrate now (failed less than an hour ago, ...), the normal update below installs the 2.x
+      // Electron files, whose bridge tries again later: the existing safety net.
+      if (check.ok) return { handoff, splash };
+      console.log(`Passage direct au nouveau launcher ignoré: ${check.reason}`);
+    }
+
     if (!target) {
       splash.close();
       return false;
@@ -547,15 +604,22 @@ async function startupUpdate() {
 
 let startingUp = true; // the update window closes before the launcher window opens: don't quit then
 app.whenReady().then(async () => {
-  if (await startupUpdate()) return;
-  // From 2.0.0 the launcher is a Rust program: this Electron copy replaces itself with it (bridge.js).
+  readyAt = Date.now();
+  telemetry.configure({ serverUrl: SERVER_URL, version: VERSION, loadSettings, saveSettings, getPlayer: () => auth.loadAccount()?.name || null });
+  const update = await startupUpdate();
+  if (update === true) return;
+  // From 2.0.0 the launcher is a Rust program: this Electron copy replaces itself with it (bridge.js), from a 2.x
+  // Electron (same release) or directly from 1.5.1 (update.handoff, in the startup update window).
   // On any failure it carries on as before and tries again at a later start.
+  const handoff = update?.handoff || null;
+  const splash = update?.splash || null;
   const migrated = loadSettings().stayOnElectron ? false : await bridge
-    .maybeMigrate({ version: VERSION, repo: config.updateRepo, loadSettings, saveSettings, createWindow: createUpdateWindow })
+    .maybeMigrate({ version: VERSION, repo: config.updateRepo, loadSettings, saveSettings, createWindow: createUpdateWindow, release: handoff, window: splash, telemetry })
     .catch((err) => {
       console.warn(`Passage au nouveau launcher impossible: ${err.message}`);
       return false;
     });
+  if (splash && !splash.isDestroyed()) splash.close();
   if (migrated) return;
   createWindow();
   startingUp = false;
