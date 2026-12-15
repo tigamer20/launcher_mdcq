@@ -290,6 +290,7 @@ impl eframe::App for LauncherApp {
         let ctx = ui.ctx().clone();
         while let Ok(event) = self.events.try_recv() { self.handle(&ctx, event); }
         let now = ctx.input(|i| i.time);
+        if self.started_at.is_none() { crate::telemetry::send(crate::telemetry::Event::Start { startup_ms: crate::telemetry::since_start_ms() }); }
         let started = *self.started_at.get_or_insert(now);
         if self.loaded_at.is_none() && now - started > LOAD_TIMEOUT { self.loaded_at = Some(now); }
         let locked = self.intro_locks_input(now);
@@ -392,22 +393,22 @@ fn prepare_only(tx: &Sender<Event>) -> Result<(), String> {
     use crate::events::{Status, Step};
     let report = |status| { let _ = tx.send(Event::Progress(status)); };
     let base = &config::get().server_url;
-    let pack = sync::fetch_manifest(base).map_err(|e| e.to_string())?;
+    let pack = sync::fetch_manifest(base).map_err(crate::telemetry::fail("manifest"))?;
     if let Some(maintenance) = pack.active_maintenance() {
         return Err(if maintenance.message.is_empty() { "Le serveur est en maintenance.".into() } else { maintenance.message.clone() });
     }
     let published = pack.modpack.as_ref().ok_or("Le modpack n'est pas encore publié. Reviens un peu plus tard!")?;
     let url = published.manifest_url.as_deref().ok_or("Le modpack n'est pas encore publié. Reviens un peu plus tard!")?;
     let game_dir = crate::paths::instance_dir(pack.season.as_deref());
-    std::fs::create_dir_all(&game_dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&game_dir).map_err(crate::telemetry::fail("game_dir"))?;
     report(Status::new(Step::Modpack, "Lecture du modpack…"));
-    let mp = crate::modpack::fetch_modpack_manifest(url).map_err(|e| e.to_string())?;
+    let mp = crate::modpack::fetch_modpack_manifest(url).map_err(crate::telemetry::fail("modpack_manifest"))?;
     let mc = mp.minecraft.as_deref().or(published.minecraft.as_deref()).ok_or("Version Minecraft absente du modpack.")?;
     let neo = mp.neoforge.as_deref().or(published.neoforge.as_deref()).ok_or("Version NeoForge absente du modpack.")?;
-    let version = crate::minecraft::install_neoforge(&crate::paths::root(), mc, neo, &report).map_err(|e| e.to_string())?;
-    crate::minecraft::install(&crate::paths::root(), &version, &report).map_err(|e| e.to_string())?;
-    crate::modpack::sync_modpack(&game_dir, &mp, &report).map_err(|e| e.to_string())?;
-    sync::sync(&game_dir, base, &pack, &report).map_err(|e| e.to_string())?;
+    let version = crate::minecraft::install_neoforge(&crate::paths::root(), mc, neo, &report).map_err(crate::telemetry::fail("neoforge"))?;
+    crate::minecraft::install(&crate::paths::root(), &version, &report).map_err(crate::telemetry::fail("minecraft"))?;
+    crate::modpack::sync_modpack(&game_dir, &mp, &report).map_err(crate::telemetry::fail("modpack_sync"))?;
+    sync::sync(&game_dir, base, &pack, &report).map_err(crate::telemetry::fail("server_sync"))?;
     Ok(())
 }
 
@@ -433,9 +434,10 @@ fn install_update(release: crate::updater::Release, tx: Sender<Event>) {
         match crate::updater::install_update(&release, &progress) {
             Ok(path) => {
                 if crate::updater::relaunch(&path, &[]).is_ok() { std::process::exit(0); }
+                crate::telemetry::report_error("update_relaunch", "relaunch failed");
                 let _ = tx.send(Event::JobFinished(Err("La mise à jour est installée, mais le launcher n'a pas pu redémarrer.".into())));
             }
-            Err(error) => { let _ = tx.send(Event::JobFinished(Err(error.to_string()))); }
+            Err(error) => { let _ = tx.send(Event::JobFinished(Err(crate::telemetry::fail("update")(error)))); }
         }
     });
 }
@@ -585,29 +587,30 @@ impl State {
 fn prepare_and_launch(tx: &Sender<Event>, solo: bool) -> Result<(), String> {
     use crate::events::{Status, Step};
     let report = |status| { let _ = tx.send(Event::Progress(status)); };
+    let prep_started = std::time::Instant::now();
     let base = &config::get().server_url;
-    let pack = sync::fetch_manifest(base).map_err(|e| e.to_string())?;
+    let pack = sync::fetch_manifest(base).map_err(crate::telemetry::fail("manifest"))?;
     if let Some(maintenance) = pack.active_maintenance() {
         return Err(if maintenance.message.is_empty() { "Le serveur est en maintenance.".into() } else { maintenance.message.clone() });
     }
     let published = pack.modpack.as_ref().ok_or("Le modpack n'est pas encore publié. Reviens un peu plus tard!")?;
     let manifest_url = published.manifest_url.as_deref().ok_or("Le modpack n'est pas encore publié. Reviens un peu plus tard!")?;
     let game_dir = crate::paths::instance_dir(pack.season.as_deref());
-    std::fs::create_dir_all(&game_dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&game_dir).map_err(crate::telemetry::fail("game_dir"))?;
     report(Status::new(Step::Modpack, "Lecture du modpack…"));
-    let mp = crate::modpack::fetch_modpack_manifest(manifest_url).map_err(|e| e.to_string())?;
+    let mp = crate::modpack::fetch_modpack_manifest(manifest_url).map_err(crate::telemetry::fail("modpack_manifest"))?;
     crate::control::checkpoint().map_err(|e| e.to_string())?;
     let minecraft_version = mp.minecraft.as_deref().or(published.minecraft.as_deref()).ok_or("Version Minecraft absente du modpack.")?;
     let neoforge_version = mp.neoforge.as_deref().or(published.neoforge.as_deref()).ok_or("Version NeoForge absente du modpack.")?;
-    let version_id = crate::minecraft::install_neoforge(&crate::paths::root(), minecraft_version, neoforge_version, &report).map_err(|e| e.to_string())?;
-    let installed = crate::minecraft::install(&crate::paths::root(), &version_id, &report).map_err(|e| e.to_string())?;
-    crate::modpack::sync_modpack(&game_dir, &mp, &report).map_err(|e| e.to_string())?;
-    sync::sync(&game_dir, base, &pack, &report).map_err(|e| e.to_string())?;
+    let version_id = crate::minecraft::install_neoforge(&crate::paths::root(), minecraft_version, neoforge_version, &report).map_err(crate::telemetry::fail("neoforge"))?;
+    let installed = crate::minecraft::install(&crate::paths::root(), &version_id, &report).map_err(crate::telemetry::fail("minecraft"))?;
+    crate::modpack::sync_modpack(&game_dir, &mp, &report).map_err(crate::telemetry::fail("modpack_sync"))?;
+    sync::sync(&game_dir, base, &pack, &report).map_err(crate::telemetry::fail("server_sync"))?;
     crate::control::checkpoint().map_err(|e| e.to_string())?;
 
     report(Status::new(Step::Launch, "Connexion au compte…"));
     crate::account::load().ok_or("Connecte-toi avec ton compte Microsoft.")?;
-    let account = crate::auth::refresh(&config::get().azure_client_id).map_err(|e| e.to_string())?;
+    let account = crate::auth::refresh(&config::get().azure_client_id).map_err(crate::telemetry::fail("auth"))?;
     let player = crate::presence::Player { name: account.name.clone(), uuid: account.uuid.clone(), access_token: account.access_token.clone(), login_at: account.login_at.unwrap_or(0) };
     if crate::presence::logged_out(base, &player) { return Err(crate::api::LOGGED_OUT_MESSAGE.into()); }
     crate::presence::report(base, &player, "play", config::VERSION);
@@ -618,9 +621,11 @@ fn prepare_and_launch(tx: &Sender<Event>, solo: bool) -> Result<(), String> {
     let mut game = crate::minecraft::launch(&crate::paths::root(), &installed, &crate::minecraft::LaunchOptions {
         account: crate::minecraft::Account { name: account.name, uuid: account.uuid, access_token: account.access_token },
         ram_mb, server, game_dir: Some(game_dir),
-    }).map_err(|e| e.to_string())?;
+    }).map_err(crate::telemetry::fail("launch"))?;
     let hide = crate::settings::load().get("hideOnLaunch").and_then(serde_json::Value::as_bool).unwrap_or(false);
     let _ = tx.send(Event::GameStarted(hide));
+    let prep_ms = prep_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+    crate::telemetry::send(crate::telemetry::Event::Launch { prep_ms: Some(prep_ms), solo: Some(solo) });
     let watcher = crate::gamestats::Watcher::start(
         &player.name,
         pack.game_server().map(|server| server.host.as_str()),
@@ -636,6 +641,7 @@ fn prepare_and_launch(tx: &Sender<Event>, solo: bool) -> Result<(), String> {
     };
     watcher.exit();
     let error = if result.success() { None } else { Some(format!("Le jeu s'est arrêté avec une erreur (code {}). Voir logs/launcher-latest.log", result.code().map_or_else(|| "inconnu".into(), |n| n.to_string()))) };
+    if let Some(error) = &error { crate::telemetry::report_error("game_exit", error); }
     let _ = tx.send(Event::GameClosed(error.clone()));
     if let Some(error) = error { Err(error) } else { Ok(()) }
 }
