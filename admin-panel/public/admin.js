@@ -20,18 +20,38 @@ async function api(method, url, body, isFile = false) {
   });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && url !== '/api/login') showLogin();
-  if (!res.ok) throw new Error(data.error || `Erreur ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(data.error || `Erreur ${res.status}`), { status: res.status });
   return data;
 }
 
-let toastTimer;
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function icon(name, className = 'ic') {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', className);
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS(SVG_NS, 'use');
+  use.setAttribute('href', `#i-${name}`);
+  svg.append(use);
+  return svg;
+}
+
+// Toasts stack up (newest at the bottom), errors stay a bit longer, each can be closed.
 function toast(message, isError = false) {
-  const el = $('toast');
-  el.textContent = message;
-  el.classList.toggle('error-toast', isError);
-  el.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (el.hidden = true), 3500);
+  const close = el('button', { type: 'button', ariaLabel: 'Fermer' }, [icon('close')]);
+  const node = el('div', { className: `toast${isError ? ' error-toast' : ''}`, role: isError ? 'alert' : 'status' }, [
+    icon(isError ? 'alert' : 'check'),
+    el('span', { textContent: message }),
+    close,
+  ]);
+  const remove = () => {
+    node.classList.add('leaving');
+    setTimeout(() => node.remove(), 220);
+  };
+  close.onclick = remove;
+  const list = $('toasts');
+  list.append(node);
+  while (list.children.length > 4) list.firstElementChild.remove();
+  setTimeout(remove, isError ? 7000 : 3800);
 }
 
 function formatSize(bytes) {
@@ -42,10 +62,142 @@ function formatSize(bytes) {
 }
 
 function el(tag, props = {}, children = []) {
-  const node = Object.assign(document.createElement(tag), props);
+  const { dataset, role, ariaLabel, ...rest } = props;
+  const node = Object.assign(document.createElement(tag), rest);
+  if (dataset) Object.assign(node.dataset, dataset);
+  if (role) node.setAttribute('role', role);
+  if (ariaLabel) node.setAttribute('aria-label', ariaLabel);
+  // Buttons (and file labels) styled as buttons get the shared .btn look.
+  if ((tag === 'button' || tag === 'label') && /\b(primary|ghost|danger)\b/.test(node.className) && !node.classList.contains('btn')) {
+    node.classList.add('btn');
+  }
+  if (tag === 'button' && !props.type) node.type = 'button';
   node.append(...children);
   return node;
 }
+
+// Shows a spinner in a button while an action runs, and blocks double clicks.
+async function busy(button, action) {
+  if (!button || button.classList.contains('is-busy')) return action();
+  button.classList.add('is-busy');
+  button.setAttribute('aria-busy', 'true');
+  try {
+    return await action();
+  } finally {
+    button.classList.remove('is-busy');
+    button.removeAttribute('aria-busy');
+  }
+}
+
+// ---------- Confirm / prompt dialog (replaces confirm() and prompt()) ----------
+
+/**
+ * ask({ title, message, confirm, danger, fields: [{ name, label, type, value, placeholder, minlength }] })
+ * -> without fields: true / false. With fields: { name: value } or null when cancelled.
+ */
+function ask({ title, message = '', confirm = 'Confirmer', danger = false, fields = null }) {
+  const dialog = $('ask-dialog');
+  $('ask-title').textContent = title;
+  $('ask-message').textContent = message;
+  $('ask-message').hidden = !message;
+  $('ask-ok').textContent = confirm;
+  $('ask-ok').className = `btn ${danger ? 'danger-solid' : 'primary'}`;
+  $('ask-icon').className = `ask-icon${danger ? ' danger' : ''}`;
+  $('ask-icon').replaceChildren(icon(danger ? 'alert' : fields ? 'info' : 'info'));
+  $('ask-error').hidden = true;
+  const inputs = (fields || []).map((f) =>
+    el('input', {
+      name: f.name,
+      type: f.type || 'text',
+      value: f.value || '',
+      placeholder: f.placeholder || '',
+      autocomplete: f.type === 'password' ? (f.name === 'current' ? 'current-password' : 'new-password') : 'off',
+      autocapitalize: 'off',
+      spellcheck: false,
+    }),
+  );
+  $('ask-fields').replaceChildren(
+    ...(fields || []).map((f, i) => el('label', { className: 'field' }, [el('span', { textContent: f.label }), inputs[i]])),
+  );
+  $('ask-fields').hidden = !fields;
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (value) => {
+      if (done) return;
+      done = true;
+      $('ask-form').onsubmit = null;
+      $('ask-cancel').onclick = null;
+      dialog.onclose = null;
+      if (dialog.open) dialog.close();
+      resolve(value);
+    };
+    $('ask-form').onsubmit = (event) => {
+      event.preventDefault();
+      if (!fields) return finish(true);
+      for (const [i, f] of fields.entries()) {
+        const value = inputs[i].value;
+        if (f.required !== false && !value.trim()) {
+          $('ask-error').textContent = `${f.label} : obligatoire.`;
+          $('ask-error').hidden = false;
+          return inputs[i].focus();
+        }
+        if (f.minlength && value.length < f.minlength) {
+          $('ask-error').textContent = `${f.label} : ${f.minlength} caractères minimum.`;
+          $('ask-error').hidden = false;
+          return inputs[i].focus();
+        }
+      }
+      finish(Object.fromEntries(fields.map((f, i) => [f.name, inputs[i].value])));
+    };
+    $('ask-cancel').onclick = () => finish(fields ? null : false);
+    dialog.onclose = () => finish(fields ? null : false); // Escape key
+    dialog.showModal();
+    (inputs[0] || (danger ? $('ask-cancel') : $('ask-ok'))).focus();
+  });
+}
+
+// ---------- Tab states (loading / error with retry) ----------
+
+function tabLoading(name, loading) {
+  $(`tab-${name}`)?.classList.toggle('is-loading', loading);
+}
+
+function tabError(name, err, retry) {
+  const tab = $(`tab-${name}`);
+  if (!tab) return;
+  tab.querySelector('.tab-error')?.remove();
+  if (!err) return;
+  const box = el('div', { className: 'callout bad tab-error', role: 'alert' }, [
+    el('span', { textContent: `Impossible de charger : ${err.message}` }),
+    el('button', { className: 'ghost small', textContent: 'Réessayer', onclick: retry }),
+  ]);
+  tab.querySelector('.page-head').after(box);
+}
+
+// Loads a tab's data: spinner in its title while it runs, an error box with "Réessayer" if it fails.
+async function loadTab(name, loader) {
+  tabLoading(name, true);
+  try {
+    await loader();
+    tabError(name, null);
+  } catch (err) {
+    tabError(name, err, () => loadTab(name, loader));
+  } finally {
+    tabLoading(name, false);
+  }
+}
+
+// Tables become cards on phones: each cell gets its column name (from the table's header) as a label.
+function labelTable(tbody) {
+  const head = tbody.parentElement?.tHead;
+  if (!head) return;
+  const labels = [...head.rows[0].cells].map((th) => th.textContent.trim());
+  for (const row of tbody.rows) [...row.cells].forEach((td, i) => labels[i] && (td.dataset.label = labels[i]));
+}
+const tableObserver = new MutationObserver((records) => {
+  for (const record of records) if (record.target.tagName === 'TBODY') labelTable(record.target);
+});
+document.querySelectorAll('table tbody').forEach((tbody) => tableObserver.observe(tbody, { childList: true }));
 
 // ---------- Views ----------
 
@@ -66,6 +218,11 @@ async function showApp() {
   render();
   refreshStatus();
   loadAgent();
+  // Open the tab from the address (#launcher...) if this account can see it.
+  const fromHash = location.hash.slice(1);
+  const target = document.querySelector(`.nav[data-tab="${CSS.escape(fromHash)}"]`);
+  if (target && !target.hidden) target.click();
+  if (can('gallery')) refreshGalleryCount();
 }
 
 // The server agent runs on the Minecraft PC: asking it can take a few seconds, so the menu doesn't wait for it.
@@ -87,8 +244,23 @@ async function loadAgent() {
 // Only the tabs and buttons this account is allowed to use.
 function applyPermissions() {
   $('me-name').textContent = me.name;
+  $('me-avatar').textContent = (me.name || '?').slice(0, 1);
   $('btn-my-password').hidden = me.owner;
   document.querySelectorAll('.nav[data-perm]').forEach((button) => (button.hidden = !can(button.dataset.perm)));
+  // A group title without any visible tab is hidden too.
+  document.querySelectorAll('.nav-group').forEach((title) => {
+    let next = title.nextElementSibling;
+    let any = false;
+    while (next && !next.classList.contains('nav-group')) {
+      if (!next.hidden) any = true;
+      next = next.nextElementSibling;
+    }
+    title.hidden = !any;
+  });
+  document.querySelectorAll('.bnav[data-go]').forEach((button) => {
+    const nav = document.querySelector(`.nav[data-tab="${button.dataset.go}"]`);
+    if (nav) button.hidden = nav.hidden;
+  });
   $('maintenance-card').hidden = !can('maintenance');
   $('live-card').hidden = !can('live');
   const active = document.querySelector('.nav.active');
@@ -129,6 +301,8 @@ function renderDashboard() {
   const online = serverStatus?.online;
   $('stat-status').textContent = maintenance ? 'Maintenance' : online ? 'En ligne' : serverStatus ? 'Hors ligne' : '...';
   $('stat-status').className = maintenance ? 'status-maintenance' : online ? 'status-online' : 'status-offline';
+  $('topbar-status').className = `topbar-status ${maintenance ? 'maintenance' : online ? 'online' : serverStatus ? 'offline' : ''}`;
+  $('topbar-status').title = $('stat-status').textContent;
   $('stat-players').textContent = online ? `${serverStatus.players.online} / ${serverStatus.players.max}` : '-';
   $('stat-version').textContent = online ? serverStatus.version : '-';
   $('stat-plugins').textContent = features.plugins ? String(plugins.filter((p) => p.enabled).length) : '-';
@@ -143,14 +317,20 @@ function renderDashboard() {
       : 'Hors ligne : aucune adresse de serveur dans l\'onglet Serveur.';
   }
   $('players-list').replaceChildren(...names.map((n) => el('span', { textContent: n })));
-  $('maintenance-enabled').checked = Boolean(maintenance);
-  $('maintenance-message').value = pack.maintenance?.message || '';
+  // Don't overwrite what the admin is typing in the cards (the status refreshes every 10 seconds).
+  const editing = (card) => card.contains(document.activeElement) && document.activeElement.tagName !== 'BUTTON';
+  if (!editing($('maintenance-card'))) {
+    $('maintenance-enabled').checked = Boolean(maintenance);
+    $('maintenance-message').value = pack.maintenance?.message || '';
+  }
   $('maintenance-card').classList.toggle('on', Boolean(maintenance));
-  $('live-enabled').checked = Boolean(pack.live?.enabled);
-  $('live-kind').value = pack.live?.kind === 'live' || !pack.live?.kind ? 'live' : 'record';
-  $('live-by').value = pack.live?.by || '';
+  if (!editing($('live-card'))) {
+    $('live-enabled').checked = Boolean(pack.live?.enabled);
+    $('live-kind').value = pack.live?.kind === 'live' || !pack.live?.kind ? 'live' : 'record';
+    $('live-by').value = pack.live?.by || '';
+    $('live-message').value = pack.live?.message || '';
+  }
   $('live-by').placeholder = me.name; // empty: the account that turns it on
-  $('live-message').value = pack.live?.message || '';
   $('live-card').classList.toggle('on', Boolean(pack.live?.enabled));
 }
 
@@ -173,28 +353,48 @@ function renderServerForm() {
 function newsItem(item = {}) {
   // New news: written by the logged-in account. Existing ones keep their author.
   const author = item.id ? item.author || 'inconnu' : me.name;
-  const card = el('div', { className: 'card news-item' }, [
-    el('p', { className: 'news-author muted', textContent: `Auteur : ${author}` }),
-    el('input', { className: 'news-title', placeholder: 'Titre', value: item.title || '' }),
-    el('input', { className: 'news-date', type: 'date', value: item.date || new Date().toISOString().slice(0, 10) }),
-    el('textarea', { className: 'news-body', placeholder: 'Texte de la nouvelle', value: item.body || '' }),
-    el('input', { className: 'news-url', placeholder: 'Lien (optionnel) https://...', value: item.url || '' }),
-    el('div', { className: 'row end' }, [
-      el('button', { className: 'danger', textContent: 'Supprimer', onclick: () => card.remove() }),
+  const title = el('input', { className: 'news-title', placeholder: 'Titre', value: item.title || '', ariaLabel: 'Titre' });
+  const card = el('div', { className: `card news-item${item.id ? '' : ' is-new'}` }, [
+    el('div', { className: 'news-head' }, [
+      el('span', { className: 'news-author muted small', textContent: `${item.id ? '' : 'Nouvelle · '}Auteur : ${author}` }),
+      el('button', {
+        className: 'danger small',
+        textContent: 'Supprimer',
+        onclick: async () => {
+          const ok = await ask({
+            title: 'Supprimer cette nouvelle ?',
+            message: `« ${title.value || 'Sans titre'} » sera retirée du launcher quand tu cliqueras « Publier ».`,
+            confirm: 'Supprimer',
+            danger: true,
+          });
+          if (!ok) return;
+          card.remove();
+          updateNewsEmpty();
+          toast('Nouvelle retirée · clique « Publier » pour l\'appliquer');
+        },
+      }),
     ]),
+    title,
+    el('input', { className: 'news-date', type: 'date', value: item.date || new Date().toISOString().slice(0, 10), ariaLabel: 'Date' }),
+    el('textarea', { className: 'news-body', placeholder: 'Texte de la nouvelle', value: item.body || '', ariaLabel: 'Texte' }),
+    el('input', { className: 'news-url', placeholder: 'Lien (facultatif) https://...', value: item.url || '', ariaLabel: 'Lien', inputMode: 'url' }),
   ]);
   card.dataset.id = item.id || '';
   return card;
 }
 
+const updateNewsEmpty = () => ($('news-empty').hidden = $('news-editor').children.length > 0);
+
 function renderNews() {
   $('news-editor').replaceChildren(...(pack.news || []).map(newsItem));
+  updateNewsEmpty();
 }
 
 function renderPlugins() {
   $('plugins-off').hidden = features.plugins;
   $('plugins-on').hidden = !features.plugins;
   const sorted = [...plugins].sort((a, b) => a.name.localeCompare(b.name));
+  $('plugins-empty').hidden = sorted.length > 0;
   $('plugin-list').replaceChildren(
     ...sorted.map((p) =>
       el('tr', {}, [
@@ -202,8 +402,8 @@ function renderPlugins() {
         el('td', { textContent: formatSize(p.size) }),
         el('td', {}, [el('span', { className: `badge ${p.enabled ? 'on' : 'off'}`, textContent: p.enabled ? 'Activé' : 'Désactivé' })]),
         el('td', {}, [
-          el('button', { className: 'ghost small', textContent: p.enabled ? 'Désactiver' : 'Activer', onclick: () => togglePlugin(p.name) }),
-          el('button', { className: 'danger', textContent: 'Supprimer', onclick: () => deletePlugin(p.name) }),
+          el('button', { className: 'ghost small', textContent: p.enabled ? 'Désactiver' : 'Activer', onclick: (e) => busy(e.currentTarget, () => togglePlugin(p.name)) }),
+          el('button', { className: 'danger small', textContent: 'Supprimer', onclick: () => deletePlugin(p.name) }),
         ]),
       ]),
     ),
@@ -214,51 +414,101 @@ function renderFiles() {
   const filter = $('file-filter').value.toLowerCase();
   const shown = files.filter((f) => f.path.toLowerCase().includes(filter)).sort((a, b) => a.path.localeCompare(b.path));
   $('file-summary').textContent = `${shown.length} fichier(s)`;
+  $('files-empty').hidden = shown.length > 0;
+  $('files-empty').textContent = files.length ? 'Aucun fichier ne correspond à la recherche.' : 'Aucun fichier pour l\'instant.';
   $('file-list').replaceChildren(
     ...shown.map((f) =>
       el('tr', {}, [
-        el('td', { textContent: f.path }),
+        el('td', { className: 'mono', textContent: f.path }),
         el('td', { textContent: formatSize(f.size) }),
-        el('td', {}, [el('button', { className: 'danger', textContent: 'Supprimer', onclick: () => deleteFile(f.path) })]),
+        el('td', {}, [el('button', { className: 'danger small', textContent: 'Supprimer', onclick: () => deleteFile(f.path) })]),
       ]),
     ),
   );
 }
+
+// ---------- Navigation (sidebar on computers, bottom bar + drawer on phones) ----------
+
+function openDrawer(open) {
+  $('sidebar').classList.toggle('open', open);
+  $('scrim').hidden = !open;
+  $('btn-drawer').setAttribute('aria-expanded', String(open));
+  document.body.style.overflow = open ? 'hidden' : '';
+  if (open) $('sidebar').querySelector('.nav.active, .nav:not([hidden])')?.focus();
+}
+$('btn-drawer').onclick = () => openDrawer(true);
+$('btn-drawer-close').onclick = () => openDrawer(false);
+$('scrim').onclick = () => openDrawer(false);
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && $('sidebar').classList.contains('open')) openDrawer(false);
+});
+document.querySelectorAll('.bnav').forEach((button) => {
+  button.onclick = () => {
+    if (button.dataset.go === 'menu') return openDrawer(true);
+    document.querySelector(`.nav[data-tab="${button.dataset.go}"]`)?.click();
+  };
+});
+
+// Back / forward or a link to #tab: open that tab.
+window.addEventListener('hashchange', () => {
+  if ($('app-view').hidden) return;
+  const target = document.querySelector(`.nav[data-tab="${CSS.escape(location.hash.slice(1) || 'dashboard')}"]`);
+  if (target && !target.hidden && !target.classList.contains('active')) target.click();
+});
 
 // ---------- Actions ----------
 
 $('login-form').onsubmit = async (event) => {
   event.preventDefault();
   $('login-error').hidden = true;
-  try {
-    await api('POST', '/api/login', { username: $('username').value.trim(), password: $('password').value });
-    $('password').value = '';
-    await showApp();
-  } catch (err) {
-    $('login-error').textContent = err.message;
+  if (!$('password').value) {
+    $('login-error').textContent = 'Entre ton mot de passe.';
     $('login-error').hidden = false;
+    return $('password').focus();
   }
+  await busy($('btn-login'), async () => {
+    try {
+      await api('POST', '/api/login', { username: $('username').value.trim(), password: $('password').value });
+      $('password').value = '';
+      await showApp();
+    } catch (err) {
+      $('login-error').textContent = err.message;
+      $('login-error').hidden = false;
+    }
+  });
 };
 
 $('btn-logout').onclick = async () => {
   await api('POST', '/api/logout').catch(() => {});
+  openDrawer(false);
   showLogin();
 };
 
 document.querySelectorAll('.nav').forEach((button) => {
   button.onclick = () => {
-    document.querySelectorAll('.nav').forEach((b) => b.classList.toggle('active', b === button));
-    document.querySelectorAll('.tab').forEach((tab) => (tab.hidden = tab.id !== `tab-${button.dataset.tab}`));
-    if (button.dataset.tab === 'players') loadPlayers();
-    if (button.dataset.tab === 'stats') loadStats();
-    if (button.dataset.tab === 'accounts') loadAccounts();
-    if (button.dataset.tab === 'gallery') loadGallery();
-    if (button.dataset.tab === 'modpack') {
+    const tab = button.dataset.tab;
+    document.querySelectorAll('.nav').forEach((b) => {
+      b.classList.toggle('active', b === button);
+      if (b === button) b.setAttribute('aria-current', 'page');
+      else b.removeAttribute('aria-current');
+    });
+    document.querySelectorAll('.bnav').forEach((b) => b.classList.toggle('active', b.dataset.go === tab));
+    document.querySelectorAll('.tab').forEach((section) => (section.hidden = section.id !== `tab-${tab}`));
+    $('topbar-title').textContent = button.querySelector('span').textContent;
+    if (location.hash.slice(1) !== tab) history.replaceState(null, '', tab === 'dashboard' ? location.pathname : `#${tab}`);
+    if ($('sidebar').classList.contains('open')) openDrawer(false);
+    window.scrollTo({ top: 0 });
+    if (tab === 'players') loadPlayers();
+    if (tab === 'stats') loadStats();
+    if (tab === 'accounts') loadAccounts();
+    if (tab === 'gallery') loadGallery();
+    if (tab === 'launcher') loadLauncherStats();
+    if (tab === 'modpack') {
       loadEditor();
       if (features.modpack) followPublish();
       loadGithubVersions();
     }
-    if (button.dataset.tab === 'editor' && !editor.loaded && features.plugins) {
+    if (tab === 'editor' && !editor.loaded && features.plugins) {
       editor.loaded = true;
       openDir('');
       refreshPending();
@@ -266,78 +516,90 @@ document.querySelectorAll('.nav').forEach((button) => {
   };
 });
 
-$('btn-maintenance').onclick = async () => {
-  try {
-    let warning;
-    ({ pack, warning } = await api('PUT', '/api/maintenance', {
-      enabled: $('maintenance-enabled').checked,
-      message: $('maintenance-message').value,
-    }));
-    renderDashboard();
-    toast(pack.maintenance.enabled ? 'Mode maintenance activé' : 'Serveur de nouveau ouvert');
-    if (warning) toast(warning, true);
-  } catch (err) {
-    toast(err.message, true);
-  }
-};
+$('btn-maintenance').onclick = (event) =>
+  busy(event.currentTarget, async () => {
+    try {
+      let warning;
+      ({ pack, warning } = await api('PUT', '/api/maintenance', {
+        enabled: $('maintenance-enabled').checked,
+        message: $('maintenance-message').value,
+      }));
+      document.activeElement?.blur();
+      renderDashboard();
+      toast(pack.maintenance.enabled ? 'Mode maintenance activé' : 'Serveur de nouveau ouvert');
+      if (warning) toast(warning, true);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
 
-$('btn-live').onclick = async () => {
-  try {
-    let warning;
-    ({ pack, warning } = await api('PUT', '/api/live', {
-      enabled: $('live-enabled').checked,
-      kind: $('live-kind').value,
-      by: $('live-by').value,
-      message: $('live-message').value,
-    }));
-    renderDashboard();
-    toast(pack.live.enabled ? 'Activé' : 'Désactivé');
-    if (warning) toast(warning, true);
-  } catch (err) {
-    toast(err.message, true);
-  }
-};
+$('btn-live').onclick = (event) =>
+  busy(event.currentTarget, async () => {
+    try {
+      let warning;
+      ({ pack, warning } = await api('PUT', '/api/live', {
+        enabled: $('live-enabled').checked,
+        kind: $('live-kind').value,
+        by: $('live-by').value,
+        message: $('live-message').value,
+      }));
+      document.activeElement?.blur();
+      renderDashboard();
+      toast(pack.live.enabled ? 'Activé' : 'Désactivé');
+      if (warning) toast(warning, true);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
 
 $('server-form').onsubmit = async (event) => {
   event.preventDefault();
   const form = event.target;
   const newBetaKey = form.betaKey.value.trim();
-  try {
-    ({ pack } = await api('PUT', '/api/pack', {
-      name: form.packName.value,
-      season: form.season.value.trim() || 'Saison 3',
-      version: form.version.value,
-      versionId: form.versionId.value,
-      autoConnect: form.autoConnect.checked,
-      ...(newBetaKey ? { betaKey: newBetaKey } : {}),
-      server: { host: form.host.value, port: form.port.value },
+  await busy(form.querySelector('[type=submit]'), async () => {
+    try {
+      ({ pack } = await api('PUT', '/api/pack', {
+        name: form.packName.value,
+        season: form.season.value.trim() || 'Saison 3',
+        version: form.version.value,
+        versionId: form.versionId.value,
+        autoConnect: form.autoConnect.checked,
+        ...(newBetaKey ? { betaKey: newBetaKey } : {}),
+        server: { host: form.host.value, port: form.port.value },
+      }));
+      render();
+      toast(newBetaKey ? `Enregistré. Nouvelle clé bêta : ${newBetaKey} (copie-la, elle ne sera plus affichée)` : 'Informations du serveur enregistrées');
+      if (newBetaKey) form.betaKey.value = newBetaKey; // still visible until the page is reloaded
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+};
+
+$('btn-add-news').onclick = () => {
+  const card = newsItem();
+  $('news-editor').prepend(card);
+  updateNewsEmpty();
+  card.querySelector('.news-title').focus();
+};
+
+$('btn-save-news').onclick = (event) =>
+  busy(event.currentTarget, async () => {
+    const news = [...document.querySelectorAll('.news-item')].map((card) => ({
+      id: card.dataset.id || undefined,
+      title: card.querySelector('.news-title').value,
+      date: card.querySelector('.news-date').value,
+      body: card.querySelector('.news-body').value,
+      url: card.querySelector('.news-url').value,
     }));
-    render();
-    toast(newBetaKey ? `Enregistré. Nouvelle clé bêta : ${newBetaKey} (copie-la, elle ne sera plus affichée)` : 'Informations du serveur enregistrées');
-    if (newBetaKey) form.betaKey.value = newBetaKey; // still visible until the page is reloaded
-  } catch (err) {
-    toast(err.message, true);
-  }
-};
-
-$('btn-add-news').onclick = () => $('news-editor').prepend(newsItem());
-
-$('btn-save-news').onclick = async () => {
-  const news = [...document.querySelectorAll('.news-item')].map((card) => ({
-    id: card.dataset.id || undefined,
-    title: card.querySelector('.news-title').value,
-    date: card.querySelector('.news-date').value,
-    body: card.querySelector('.news-body').value,
-    url: card.querySelector('.news-url').value,
-  }));
-  try {
-    ({ pack } = await api('PUT', '/api/news', { news }));
-    renderNews(); // the new news now have their id and author
-    toast('Nouvelles publiées');
-  } catch (err) {
-    toast(err.message, true);
-  }
-};
+    try {
+      ({ pack } = await api('PUT', '/api/news', { news }));
+      renderNews(); // the new news now have their id and author
+      toast('Nouvelles publiées');
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
 
 async function uploadFiles(list) {
   const dir = $('upload-dir').value.trim().replace(/^\/+|\/+$/g, '');
@@ -345,7 +607,7 @@ async function uploadFiles(list) {
   progress.hidden = false;
   try {
     for (const [i, file] of [...list].entries()) {
-      progress.textContent = `Envoi ${i + 1}/${list.length}: ${file.name}...`;
+      progress.textContent = `Envoi ${i + 1}/${list.length} : ${file.name}...`;
       const target = dir ? `${dir}/${file.name}` : file.name;
       ({ pack, files } = await api('PUT', `/api/files?path=${encodeURIComponent(target)}`, file, true));
     }
@@ -360,7 +622,8 @@ async function uploadFiles(list) {
 }
 
 async function deleteFile(filePath) {
-  if (!confirm(`Supprimer ${filePath}? Il sera aussi retiré chez les joueurs.`)) return;
+  const ok = await ask({ title: `Supprimer ${filePath} ?`, message: 'Il sera aussi retiré chez les joueurs.', confirm: 'Supprimer', danger: true });
+  if (!ok) return;
   try {
     ({ pack, files } = await api('DELETE', `/api/files?path=${encodeURIComponent(filePath)}`));
     render();
@@ -378,12 +641,13 @@ const addonWord = (n = 1) => (isPaper() ? 'plugin' : 'mod') + (n > 1 ? 's' : '')
 // The agent says which server it manages: the website talks about mods (NeoForge) or plugins (Paper).
 function applyServerType() {
   const paper = isPaper();
-  $('nav-addons').textContent = paper ? 'Plugins' : 'Mods du serveur';
+  $('nav-addons-label').textContent = paper ? 'Plugins' : 'Mods du serveur';
+  if (document.querySelector('.nav.active') === $('nav-addons')) $('topbar-title').textContent = $('nav-addons-label').textContent;
   $('addons-title').textContent = paper ? 'Plugins' : 'Mods du serveur';
   $('stat-addons-label').textContent = paper ? 'Plugins actifs' : 'Mods du serveur';
   $('addons-column').textContent = paper ? 'Plugin' : 'Mod';
   $('addons-drop').textContent = paper ? 'Glisse un plugin (.jar) ici' : 'Glisse un mod (.jar) ici';
-  $('addons-drop-hint').textContent = `ou clique pour choisir · un ${addonWord()} existant avec le même nom est remplacé (mise à jour)`;
+  $('addons-drop-hint').textContent = `ou touche pour choisir · un ${addonWord()} existant avec le même nom est remplacé (mise à jour)`;
   if (paper) $('addons-notice').textContent = 'Les changements de plugins s\'appliquent au prochain redémarrage du serveur Paper.';
   $('quick-plugins').hidden = !paper;
   $('quick-tps').dataset.cmd = paper ? 'tps' : 'neoforge tps';
@@ -417,7 +681,8 @@ async function togglePlugin(name) {
 }
 
 async function deletePlugin(name) {
-  if (!confirm(`Supprimer ${name} du serveur ?`)) return;
+  const ok = await ask({ title: `Supprimer ${name} du serveur ?`, message: 'Le fichier .jar est effacé du serveur. Redémarre le serveur ensuite.', confirm: 'Supprimer', danger: true });
+  if (!ok) return;
   try {
     ({ plugins } = await api('DELETE', `/api/plugins?name=${encodeURIComponent(name)}`));
     renderPlugins();
@@ -433,7 +698,8 @@ setupDropZone($('plugin-drop'), (list) => uploadPlugins([...list]));
 
 // A random beta key that's easy to share: e.g. "QC-7F3K-9P2M-X4TB"
 $('btn-del-beta').onclick = async () => {
-  if (!confirm('Supprimer la clé bêta? Plus personne ne recevra les versions dev.')) return;
+  const ok = await ask({ title: 'Supprimer la clé bêta ?', message: 'Plus personne ne recevra les versions dev.', confirm: 'Supprimer la clé', danger: true });
+  if (!ok) return;
   try {
     ({ pack } = await api('PUT', '/api/pack', { betaKey: null }));
     render();
@@ -448,6 +714,19 @@ $('btn-gen-beta').onclick = () => {
   const random = crypto.getRandomValues(new Uint8Array(12));
   const part = (from) => [...random.slice(from, from + 4)].map((n) => chars[n % chars.length]).join('');
   $('server-form').betaKey.value = `QC-${part(0)}-${part(4)}-${part(8)}`;
+  toast('Clé générée : copie-la, puis clique « Enregistrer »');
+};
+
+$('btn-copy-beta').onclick = async () => {
+  const value = $('server-form').betaKey.value.trim();
+  if (!value) return toast('Aucune clé à copier : génère ou tape une clé d\'abord', true);
+  try {
+    await navigator.clipboard.writeText(value);
+    toast('Clé copiée');
+  } catch {
+    $('server-form').betaKey.select();
+    toast('Copie impossible ici : la clé est sélectionnée, copie-la à la main', true);
+  }
 };
 
 // ---------- Modpack ----------
@@ -455,7 +734,7 @@ $('btn-gen-beta').onclick = () => {
 function renderModpack() {
   const mp = pack.modpack;
   $('modpack-current').replaceChildren(
-    el('span', { className: 'muted', textContent: 'Version publiée' }),
+    el('h2', { className: 'card-title', textContent: 'Version publiée' }),
     mp
       ? el('div', { className: 'modpack-facts' }, [
           el('div', {}, [el('strong', { textContent: mp.version }), el('span', { className: 'muted', textContent: 'Modpack' })]),
@@ -466,21 +745,21 @@ function renderModpack() {
             el('span', { className: 'muted', textContent: 'Fichiers' }),
           ]),
         ])
-      : el('p', { textContent: "Aucun modpack publié : les launchers affichent « Le modpack n'est pas encore publié »." }),
+      : el('p', { className: 'muted', textContent: "Aucun modpack publié : les launchers affichent « Le modpack n'est pas encore publié »." }),
   );
   // Hide / show / remove the active modpack
   if (mp) {
     $('modpack-current').append(
-      el('div', { className: 'row wrap modpack-actions' }, [
+      el('div', { className: 'modpack-actions' }, [
         pack.modpackHidden
           ? el('span', { className: 'badge warn', textContent: 'Masqué : les joueurs ne le voient pas' })
           : el('span', { className: 'badge on', textContent: 'Visible par les joueurs' }),
         el('button', {
-          className: 'ghost',
+          className: 'ghost small',
           textContent: pack.modpackHidden ? 'Afficher aux joueurs' : 'Masquer aux joueurs',
           onclick: () => setModpackVisibility(!pack.modpackHidden),
         }),
-        el('button', { className: 'danger', textContent: 'Retirer le modpack', onclick: removeModpack }),
+        el('button', { className: 'danger small', textContent: 'Retirer le modpack', onclick: removeModpack }),
       ]),
     );
   }
@@ -501,13 +780,13 @@ async function loadGithubVersions() {
       ...versions.map((v) =>
         el('tr', {}, [
           el('td', { textContent: `Modpack ${v.version}` }),
-          el('td', { textContent: `NeoForge ${v.neoforge} · ${v.files} fichiers · ${formatSize(v.size)}` }),
+          el('td', { className: 'muted', textContent: `NeoForge ${v.neoforge} · ${v.files} fichiers · ${formatSize(v.size)}` }),
           el('td', {}, [
             ...(v.manifestUrl === active
               ? [el('span', { className: 'badge on', textContent: 'Active' })]
               : [
-                  el('button', { className: 'primary', textContent: 'Activer', onclick: () => activateVersion(v) }),
-                  el('button', { className: 'danger', textContent: 'Supprimer', onclick: () => deleteVersion(v) }),
+                  el('button', { className: 'primary small', textContent: 'Activer', onclick: () => activateVersion(v) }),
+                  el('button', { className: 'danger small', textContent: 'Supprimer', onclick: () => deleteVersion(v) }),
                 ]),
           ]),
         ]),
@@ -519,10 +798,17 @@ async function loadGithubVersions() {
 }
 
 async function setModpackVisibility(visible) {
-  const question = visible
-    ? 'Afficher le modpack ? Les joueurs pourront de nouveau installer et jouer.'
-    : "Masquer le modpack ? Les launchers afficheront qu'il n'est pas disponible et ne pourront plus installer ni jouer, jusqu'à ce que tu l'affiches de nouveau.";
-  if (!confirm(question)) return;
+  const ok = await ask(
+    visible
+      ? { title: 'Afficher le modpack ?', message: 'Les joueurs pourront de nouveau installer et jouer.', confirm: 'Afficher' }
+      : {
+          title: 'Masquer le modpack ?',
+          message: "Les launchers afficheront qu'il n'est pas disponible et ne pourront plus installer ni jouer, jusqu'à ce que tu l'affiches de nouveau.",
+          confirm: 'Masquer',
+          danger: true,
+        },
+  );
+  if (!ok) return;
   try {
     ({ pack } = await api('POST', '/api/modpack/visibility', { hidden: !visible }));
     renderModpack();
@@ -533,7 +819,13 @@ async function setModpackVisibility(visible) {
 }
 
 async function removeModpack() {
-  if (!confirm("Retirer le modpack actif ? Les launchers afficheront « pas encore publié ». Ses fichiers restent sur GitHub : « Activer » dans la liste le remet.")) return;
+  const ok = await ask({
+    title: 'Retirer le modpack actif ?',
+    message: 'Les launchers afficheront « pas encore publié ». Ses fichiers restent sur GitHub : « Activer » dans la liste le remet.',
+    confirm: 'Retirer',
+    danger: true,
+  });
+  if (!ok) return;
   try {
     ({ pack } = await api('POST', '/api/modpack/remove'));
     renderModpack();
@@ -545,7 +837,8 @@ async function removeModpack() {
 }
 
 async function deleteVersion(v) {
-  if (!confirm(`Supprimer le modpack ${v.version} de GitHub ? Il ne pourra plus être activé.`)) return;
+  const ok = await ask({ title: `Supprimer le modpack ${v.version} de GitHub ?`, message: 'Il ne pourra plus être activé.', confirm: 'Supprimer', danger: true });
+  if (!ok) return;
   try {
     await api('POST', '/api/modpack/delete-version', { manifestUrl: v.manifestUrl });
     loadGithubVersions();
@@ -556,7 +849,8 @@ async function deleteVersion(v) {
 }
 
 async function activateVersion(v) {
-  if (!confirm(`Activer le modpack ${v.version}? Les joueurs l'installeront au prochain JOUER.`)) return;
+  const ok = await ask({ title: `Activer le modpack ${v.version} ?`, message: "Les joueurs l'installeront au prochain JOUER.", confirm: 'Activer' });
+  if (!ok) return;
   try {
     ({ modpack: pack.modpack } = await api('POST', '/api/modpack/activate', { manifestUrl: v.manifestUrl }));
     renderModpack();
@@ -617,8 +911,8 @@ $('modpack-form').onsubmit = async (event) => {
 const editor = { loaded: false, dir: '', file: null, original: '' };
 const isDirty = () => editor.file !== null && $('editor').value !== editor.original;
 
-function confirmDiscard() {
-  return !isDirty() || confirm('Tu as des modifications non enregistrées. Les abandonner?');
+async function confirmDiscard() {
+  return !isDirty() || ask({ title: 'Abandonner tes modifications ?', message: 'Tu as des modifications non enregistrées dans ce fichier.', confirm: 'Abandonner', danger: true });
 }
 
 function renderBreadcrumb() {
@@ -652,6 +946,7 @@ async function openDir(dir) {
           });
       items.push(el('li', {}, [button]));
     }
+    if (!entries.length) items.push(el('li', { className: 'muted', textContent: 'Dossier vide.' }));
     $('dir-list').replaceChildren(...items);
   } catch (err) {
     toast(err.message, true);
@@ -659,7 +954,7 @@ async function openDir(dir) {
 }
 
 async function openFile(filePath) {
-  if (!confirmDiscard()) return;
+  if (!(await confirmDiscard())) return;
   try {
     const { content } = await api('GET', `/api/server-file?path=${encodeURIComponent(filePath)}`);
     editor.file = filePath;
@@ -669,7 +964,8 @@ async function openFile(filePath) {
     $('btn-save-file').disabled = false;
     $('editor-path').textContent = filePath;
     $('editor-status').textContent = '';
-    document.querySelectorAll('.dir-list button').forEach((b) => b.classList.toggle('active', b.title === filePath));
+    document.querySelectorAll('#dir-list button').forEach((b) => b.classList.toggle('active', b.title === filePath));
+    if (window.matchMedia('(max-width: 999px)').matches) $('editor').scrollIntoView({ block: 'start', behavior: 'smooth' });
   } catch (err) {
     toast(err.message, true);
   }
@@ -711,8 +1007,8 @@ $('editor').onkeydown = (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key === 's') {
     event.preventDefault();
     saveFile();
-  } else if (event.key === 'Tab') {
-    // Tab inserts spaces instead of leaving the editor (YAML doesn't allow tab characters).
+  } else if (event.key === 'Tab' && !event.shiftKey) {
+    // Tab inserts spaces instead of leaving the editor (YAML doesn't allow tab characters). Shift+Tab leaves it.
     event.preventDefault();
     event.target.setRangeText('  ', event.target.selectionStart, event.target.selectionEnd, 'end');
   }
@@ -723,27 +1019,28 @@ window.addEventListener('beforeunload', (event) => {
 
 // ---------- Merge into main ----------
 
-$('btn-merge').onclick = async () => {
-  try {
-    const { official, officialName, dev, pending } = await api('GET', '/api/versions');
-    $('current-official').textContent = official ? `${official}${officialName ? ` - ${officialName}` : ''}` : 'aucune';
-    $('merge-name').value = '';
-    $('merge-name-hint').textContent = officialName
-      ? `Vide : la nouvelle version garde le nom « ${officialName} ».`
-      : 'Vide : la nouvelle version garde le nom actuel.';
-    $('current-dev').textContent = dev || 'aucune';
-    $('merge-pending').textContent = pending
-      ? `${pending} modification(s) de la branche admin-website seront fusionnées dans main.`
-      : 'Aucune modification en attente : enregistre un fichier d\'abord.';
-    $('btn-merge-confirm').disabled = !pending;
-    $('merge-error').hidden = true;
-    $('merge-version').value = '';
-    $('merge-dialog').showModal();
-    $('merge-version').focus();
-  } catch (err) {
-    toast(err.message, true);
-  }
-};
+$('btn-merge').onclick = (event) =>
+  busy(event.currentTarget, async () => {
+    try {
+      const { official, officialName, dev, pending } = await api('GET', '/api/versions');
+      $('current-official').textContent = official ? `${official}${officialName ? ` - ${officialName}` : ''}` : 'aucune';
+      $('merge-name').value = '';
+      $('merge-name-hint').textContent = officialName
+        ? `Vide : la nouvelle version garde le nom « ${officialName} ».`
+        : 'Vide : la nouvelle version garde le nom actuel.';
+      $('current-dev').textContent = dev || 'aucune';
+      $('merge-pending').textContent = pending
+        ? `${pending} modification(s) de la branche admin-website seront fusionnées dans main.`
+        : 'Aucune modification en attente : enregistre un fichier d\'abord.';
+      $('btn-merge-confirm').disabled = !pending;
+      $('merge-error').hidden = true;
+      $('merge-version').value = '';
+      $('merge-dialog').showModal();
+      $('merge-version').focus();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
 
 $('btn-merge-cancel').onclick = () => $('merge-dialog').close();
 
@@ -807,10 +1104,6 @@ function setupDropZone(zone, onFiles) {
 }
 setupDropZone($('drop-zone'), uploadFiles);
 
-// ---------- Start ----------
-
-showApp().catch(showLogin);
-
 // ---------- Players who logged in to the launcher ----------
 
 const dateFormat = new Intl.DateTimeFormat('fr-CA', { dateStyle: 'medium', timeStyle: 'short' });
@@ -823,14 +1116,20 @@ function playerCell(name, uuid, removable = false) {
       el('img', { src: `https://mc-heads.net/avatar/${encodeURIComponent(uuid)}/24`, alt: '', width: 24, height: 24 }),
       el('span', { textContent: name }),
       ...(removable
-        ? [el('button', { className: 'player-remove', textContent: '✕', title: 'Déconnecter ce compte du launcher et le retirer de la liste', onclick: () => removePlayer(name, uuid) })]
+        ? [el('button', { className: 'player-remove', textContent: '✕', title: 'Déconnecter ce compte du launcher et le retirer de la liste', ariaLabel: `Déconnecter ${name}`, onclick: () => removePlayer(name, uuid) })]
         : []),
     ]),
   ]);
 }
 
 async function removePlayer(name, uuid) {
-  if (!confirm(`Déconnecter ${name} du launcher et le retirer de la liste ?\nIl devra se reconnecter avec son compte Microsoft pour jouer.`)) return;
+  const ok = await ask({
+    title: `Déconnecter ${name} du launcher ?`,
+    message: 'Il sera retiré de la liste et devra se reconnecter avec son compte Microsoft pour jouer.',
+    confirm: 'Déconnecter',
+    danger: true,
+  });
+  if (!ok) return;
   try {
     renderPlayers(await api('POST', '/api/players/remove', { uuid }));
     toast(`${name} déconnecté du launcher`);
@@ -847,6 +1146,7 @@ function renderPlayers(data) {
   $('players-today').textContent = activeSince(24 * 3600_000);
   $('players-week').textContent = activeSince(7 * 24 * 3600_000);
   $('players-empty').hidden = data.players.length > 0;
+  $('players-events-empty').hidden = data.events.length > 0;
   $('launcher-players').replaceChildren(
     ...data.players.map((p) =>
       el('tr', {}, [
@@ -871,15 +1171,11 @@ function renderPlayers(data) {
   );
 }
 
-async function loadPlayers() {
-  try {
-    renderPlayers(await api('GET', '/api/players'));
-  } catch (err) {
-    toast(err.message, true);
-  }
+function loadPlayers() {
+  return loadTab('players', async () => renderPlayers(await api('GET', '/api/players')));
 }
 
-$('btn-players-refresh').onclick = loadPlayers;
+$('btn-players-refresh').onclick = (event) => busy(event.currentTarget, loadPlayers);
 
 // ---------- Stats (play time, deaths, advancements) ----------
 function duration(minutes) {
@@ -928,17 +1224,19 @@ function renderStats(data) {
   );
 }
 
-async function loadStats() {
-  try {
-    renderStats(await api('GET', '/api/stats'));
-  } catch (err) {
-    toast(err.message, true);
-  }
+function loadStats() {
+  return loadTab('stats', async () => renderStats(await api('GET', '/api/stats')));
 }
 
-$('btn-stats-refresh').onclick = loadStats;
+$('btn-stats-refresh').onclick = (event) => busy(event.currentTarget, loadStats);
 $('btn-stats-reset').onclick = async () => {
-  if (!confirm('Remettre toutes les stats à zéro ? Le temps de jeu, les morts et les progrès de tous les joueurs seront effacés.')) return;
+  const ok = await ask({
+    title: 'Remettre toutes les stats à zéro ?',
+    message: 'Le temps de jeu, les morts et les progrès de tous les joueurs seront effacés. Impossible d\'annuler.',
+    confirm: 'Tout effacer',
+    danger: true,
+  });
+  if (!ok) return;
   try {
     renderStats(await api('POST', '/api/stats/reset'));
     toast('Stats remises à zéro');
@@ -947,7 +1245,8 @@ $('btn-stats-reset').onclick = async () => {
   }
 };
 $('btn-players-clear').onclick = async () => {
-  if (!confirm("Effacer l'historique des activités ? La liste des joueurs est gardée.")) return;
+  const ok = await ask({ title: "Effacer l'historique des activités ?", message: 'La liste des joueurs est gardée.', confirm: 'Effacer', danger: true });
+  if (!ok) return;
   try {
     renderPlayers(await api('POST', '/api/players/clear'));
     toast('Historique effacé');
@@ -998,6 +1297,7 @@ function renderEditor() {
   $('ed-setup').hidden = setup.length === 0;
   $('ed-setup-text').textContent = setup.length ? `Pour utiliser l'éditeur, ${setup.join(' et ')}, puis redéploie le site.` : '';
   $('ed-import-file').disabled = setup.length > 0 || job.state === 'running';
+  $('ed-import-file').closest('label').classList.toggle('is-disabled', $('ed-import-file').disabled);
   // The editor's modpack, or else the published version (modpack published from the server's PC)
   $('btn-ed-export').hidden = !ed.status.canExport;
   $('btn-ed-export').title = draft
@@ -1018,7 +1318,9 @@ function renderEditor() {
   $('ed-files-count').textContent = `(${draft.files})`;
   const changes = draft.edits.length + draft.deleted.length;
   $('ed-pending').replaceChildren(
-    el('strong', { textContent: draft.unpublished ? 'Changements pas encore publiés' : 'Tout est publié' }),
+    el('strong', {}, [
+      el('span', { className: `badge ${draft.unpublished ? 'warn' : 'on'}`, textContent: draft.unpublished ? 'Changements pas encore publiés' : 'Tout est publié' }),
+    ]),
     el('span', {
       className: 'muted',
       textContent: draft.unpublished
@@ -1051,31 +1353,34 @@ function renderMods() {
   $('ed-mod-list').replaceChildren(
     ...mods.map((m) => {
       const actions = [];
-      if (m.source === 'curseforge') actions.push(el('button', { className: 'ghost', textContent: 'Version', onclick: () => chooseVersion(m) }));
+      if (m.source === 'curseforge') actions.push(el('button', { className: 'ghost small', textContent: 'Version', onclick: () => chooseVersion(m) }));
       if (!m.url || m.source === 'file') actions.push(uploadButton(m.url ? 'Remplacer' : 'Téléverser', (file) => uploadJar(file, m.source === 'curseforge' ? m.id : null)));
-      actions.push(el('button', { className: 'ghost', textContent: m.enabled ? 'Désactiver' : 'Activer', onclick: () => modAction('toggle', m) }));
-      actions.push(el('button', { className: 'danger', textContent: 'Retirer', onclick: () => modAction('remove', m) }));
+      actions.push(el('button', { className: 'ghost small', textContent: m.enabled ? 'Désactiver' : 'Activer', onclick: (e) => busy(e.currentTarget, () => modAction('toggle', m)) }));
+      actions.push(el('button', { className: 'danger small', textContent: 'Retirer', onclick: () => modAction('remove', m) }));
       const state = !m.url
         ? el('span', { className: 'badge warn', textContent: 'À téléverser' })
         : el('span', { className: `badge ${m.enabled ? 'on' : 'off'}`, textContent: m.enabled ? (m.source === 'file' ? 'Activé · .jar' : 'Activé') : 'Désactivé' });
       return el('tr', { className: m.enabled ? '' : 'disabled' }, [
         el('td', {}, [m.link ? el('a', { href: m.link, target: '_blank', rel: 'noopener', textContent: m.name }) : el('strong', { textContent: m.name })]),
-        el('td', { textContent: m.folder === 'mods' ? m.fileName : `${m.folder}/${m.fileName}` }),
+        el('td', { className: 'mono', textContent: m.folder === 'mods' ? m.fileName : `${m.folder}/${m.fileName}` }),
         el('td', {}, [state]),
         el('td', {}, actions),
       ]);
     }),
   );
+  if (!mods.length) {
+    $('ed-mod-list').append(el('tr', {}, [el('td', { colSpan: 4, className: 'empty-inline', textContent: filter ? 'Aucun mod ne correspond à la recherche.' : 'Aucun mod.' })]));
+  }
 }
 
 function uploadButton(text, onFile) {
-  const input = el('input', { type: 'file', accept: '.jar', hidden: true });
+  const input = el('input', { type: 'file', accept: '.jar', className: 'visually-hidden' });
   input.onchange = () => input.files[0] && onFile(input.files[0]);
-  return el('label', { className: 'ghost file-button' }, [input, el('span', { textContent: text })]);
+  return el('label', { className: 'ghost small file-button' }, [input, el('span', { textContent: text })]);
 }
 
 async function modAction(action, mod) {
-  if (action === 'remove' && !confirm(`Retirer ${mod.name} du modpack ?`)) return;
+  if (action === 'remove' && !(await ask({ title: `Retirer ${mod.name} du modpack ?`, message: 'Les joueurs ne l\'auront plus à la prochaine publication.', confirm: 'Retirer', danger: true }))) return;
   try {
     await api('POST', `/api/editor/mods/${action}`, { id: mod.id });
     await loadEditor();
@@ -1150,32 +1455,38 @@ async function chooseVersion(mod) {
 }
 
 $('btn-ed-version-cancel').onclick = () => $('ed-version-dialog').close();
-$('btn-ed-version-ok').onclick = async () => {
-  const fileId = $('ed-version-select').value;
-  if (!fileId || !ed.versionMod) return;
-  try {
-    const { mod } = await api('POST', '/api/editor/mods/version', { id: ed.versionMod.id, fileId: Number(fileId) });
-    $('ed-version-dialog').close();
-    toast(`${mod.name} : ${mod.fileName}`);
-    await loadEditor();
-  } catch (err) {
-    toast(err.message, true);
-  }
-};
+$('btn-ed-version-ok').onclick = (event) =>
+  busy(event.currentTarget, async () => {
+    const fileId = $('ed-version-select').value;
+    if (!fileId || !ed.versionMod) return;
+    try {
+      const { mod } = await api('POST', '/api/editor/mods/version', { id: ed.versionMod.id, fileId: Number(fileId) });
+      $('ed-version-dialog').close();
+      toast(`${mod.name} : ${mod.fileName}`);
+      await loadEditor();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
 
 $('btn-ed-add').onclick = async () => {
   const input = $('ed-add-input').value.trim();
-  if (!input) return;
-  $('btn-ed-add').disabled = true;
-  try {
-    const { mod } = await api('POST', '/api/editor/mods/add', { input });
-    $('ed-add-input').value = '';
-    toast(`${mod.name} ajouté (${mod.fileName})`);
-    await loadEditor();
-  } catch (err) {
-    toast(err.message, true);
-  } finally {
-    $('btn-ed-add').disabled = false;
+  if (!input) return $('ed-add-input').focus();
+  await busy($('btn-ed-add'), async () => {
+    try {
+      const { mod } = await api('POST', '/api/editor/mods/add', { input });
+      $('ed-add-input').value = '';
+      toast(`${mod.name} ajouté (${mod.fileName})`);
+      await loadEditor();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+};
+$('ed-add-input').onkeydown = (event) => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    $('btn-ed-add').click();
   }
 };
 
@@ -1241,7 +1552,15 @@ $('ed-import-file').onchange = async (event) => {
   const file = event.target.files[0];
   event.target.value = '';
   if (!file) return;
-  if (ed.status?.draft && !confirm('Réimporter remplace la liste des mods et les configurations (les changements pas encore publiés seront perdus). Continuer ?')) return;
+  if (
+    ed.status?.draft &&
+    !(await ask({
+      title: 'Réimporter le modpack ?',
+      message: 'Réimporter remplace la liste des mods et les configurations (les changements pas encore publiés seront perdus).',
+      confirm: 'Réimporter',
+      danger: true,
+    }))
+  ) return;
   try {
     const uploadId = await sendInPieces(file, (done, total) =>
       edProgress(`Envoi de ${file.name} (${formatSize(done)} / ${formatSize(total)})`, done, total),
@@ -1258,7 +1577,7 @@ $('ed-import-file').onchange = async (event) => {
 $('ed-publish-form').onsubmit = async (event) => {
   event.preventDefault();
   const version = event.target.version.value.trim();
-  if (!confirm(`Publier le modpack ${version} ? Tous les joueurs l'installeront au prochain JOUER.`)) return;
+  if (!(await ask({ title: `Publier le modpack ${version} ?`, message: "Tous les joueurs l'installeront au prochain JOUER.", confirm: 'Publier' }))) return;
   try {
     await api('POST', '/api/editor/publish', { version });
     ed.lastJob = 'running';
@@ -1272,7 +1591,10 @@ $('ed-publish-form').onsubmit = async (event) => {
 
 document.querySelectorAll('.ed-tab').forEach((button) => {
   button.onclick = () => {
-    document.querySelectorAll('.ed-tab').forEach((b) => b.classList.toggle('active', b === button));
+    document.querySelectorAll('.ed-tab').forEach((b) => {
+      b.classList.toggle('active', b === button);
+      b.setAttribute('aria-selected', String(b === button));
+    });
     $('ed-mods').hidden = button.dataset.ed !== 'mods';
     $('ed-files').hidden = button.dataset.ed !== 'files';
     if (button.dataset.ed === 'files') loadEditorFiles();
@@ -1301,6 +1623,7 @@ function renderEditorFiles() {
       ]),
     ),
     ...(shown.length === 400 ? [el('li', { className: 'muted', textContent: 'Affine la recherche pour voir les autres fichiers.' })] : []),
+    ...(shown.length === 0 ? [el('li', { className: 'muted', textContent: filter ? 'Aucun fichier ne correspond.' : 'Aucun fichier.' })] : []),
   );
 }
 
@@ -1331,23 +1654,24 @@ async function saveEditorFile(filePath, body) {
   await Promise.all([loadEditorFiles(), loadEditor()]);
 }
 
-$('btn-ed-save').onclick = async () => {
-  if (!ed.current) return;
-  try {
-    await saveEditorFile(ed.current.path, new Blob([$('ed-file-content').value]));
-    toast('Enregistré (sera envoyé aux joueurs à la prochaine publication)');
-    openEditorFile(ed.current.path);
-  } catch (err) {
-    toast(err.message, true);
-  }
-};
+$('btn-ed-save').onclick = (event) =>
+  busy(event.currentTarget, async () => {
+    if (!ed.current) return;
+    try {
+      await saveEditorFile(ed.current.path, new Blob([$('ed-file-content').value]));
+      toast('Enregistré (sera envoyé aux joueurs à la prochaine publication)');
+      openEditorFile(ed.current.path);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
 
 $('btn-ed-delete').onclick = async () => {
-  if (!ed.current || !confirm(`Supprimer ${ed.current.path} du modpack ?`)) return;
+  if (!ed.current || !(await ask({ title: `Supprimer ${ed.current.path} du modpack ?`, message: 'Le fichier sera retiré chez les joueurs à la prochaine publication.', confirm: 'Supprimer', danger: true }))) return;
   try {
     await api('DELETE', `/api/editor/file?path=${encodeURIComponent(ed.current.path)}`);
     ed.current = null;
-    $('ed-file-path').textContent = 'Choisis un fichier à gauche';
+    $('ed-file-path').textContent = 'Choisis un fichier dans la liste';
     $('ed-file-content').value = '';
     $('btn-ed-save').disabled = true;
     $('btn-ed-delete').hidden = true;
@@ -1372,11 +1696,16 @@ $('btn-ed-revert').onclick = async () => {
 };
 
 $('btn-ed-new').onclick = async () => {
-  const filePath = prompt('Chemin du nouveau fichier (ex. config/monmod-client.toml) :');
+  const answer = await ask({
+    title: 'Nouveau fichier',
+    confirm: 'Créer',
+    fields: [{ name: 'path', label: 'Chemin du nouveau fichier', placeholder: 'config/monmod-client.toml' }],
+  });
+  const filePath = answer?.path?.trim();
   if (!filePath) return;
   try {
-    await saveEditorFile(filePath.trim(), new Blob(['']));
-    openEditorFile(filePath.trim().replace(/\\/g, '/').replace(/^\/+/, ''));
+    await saveEditorFile(filePath, new Blob(['']));
+    openEditorFile(filePath.replace(/\\/g, '/').replace(/^\/+/, ''));
   } catch (err) {
     toast(err.message, true);
   }
@@ -1386,7 +1715,12 @@ $('ed-file-upload').onchange = async (event) => {
   const file = event.target.files[0];
   event.target.value = '';
   if (!file) return;
-  const target = prompt('Chemin dans le modpack :', ed.current ? ed.current.path : `config/${file.name}`);
+  const answer = await ask({
+    title: `Téléverser ${file.name}`,
+    confirm: 'Téléverser',
+    fields: [{ name: 'path', label: 'Chemin dans le modpack', value: ed.current ? ed.current.path : `config/${file.name}` }],
+  });
+  const target = answer?.path;
   if (!target) return;
   try {
     const uploadId = await sendInPieces(file, (done, total) => edProgress(`Envoi de ${file.name}`, Math.round(done / 1024), Math.round(total / 1024)));
@@ -1408,7 +1742,7 @@ function permissionBoxes(checked = []) {
   return Object.entries(permissionNames).map(([key, label]) =>
     el('label', { className: 'check' }, [
       el('input', { type: 'checkbox', value: key, checked: checked.includes(key), disabled: !can(key) }),
-      ` ${label}`,
+      el('span', { textContent: label }),
     ]),
   );
 }
@@ -1418,7 +1752,7 @@ const checkedPermissions = (container) => [...container.querySelectorAll('input[
 function renderAccounts({ owner, accounts }) {
   $('account-form-perms').replaceChildren(...permissionBoxes());
   const ownerCard = el('div', { className: 'card account' }, [
-    el('div', { className: 'row between' }, [
+    el('div', { className: 'account-head' }, [
       el('div', {}, [el('strong', { textContent: owner }), el('span', { className: 'badge on', textContent: 'Propriétaire · tout' })]),
     ]),
   ]);
@@ -1428,46 +1762,45 @@ function renderAccounts({ owner, accounts }) {
     if (self) perms.querySelectorAll('input').forEach((box) => (box.disabled = true));
     const created = account.createdAt ? `Créé le ${new Date(account.createdAt).toLocaleDateString('fr-CA')} par ${account.createdBy}` : '';
     return el('div', { className: 'card account' }, [
-      el('div', { className: 'row between' }, [
-        el('div', {}, [el('strong', { textContent: account.name }), el('small', { className: 'muted', textContent: ` ${created}` })]),
-        el('div', { className: 'row' }, [
+      el('div', { className: 'account-head' }, [
+        el('div', {}, [el('strong', { textContent: account.name }), el('small', { className: 'muted', textContent: created })]),
+        el('div', { className: 'actions' }, [
           el('button', { className: 'ghost small', textContent: 'Nouveau mot de passe', onclick: () => resetAccountPassword(account.name) }),
-          ...(self ? [] : [el('button', { className: 'danger', textContent: 'Supprimer', onclick: () => deleteAccount(account.name) })]),
+          ...(self ? [] : [el('button', { className: 'danger small', textContent: 'Supprimer', onclick: () => deleteAccount(account.name) })]),
         ]),
       ]),
       perms,
       ...(self
-        ? [el('p', { className: 'muted', textContent: 'C\'est ton compte : un autre compte avec la permission « Comptes » peut changer tes permissions.' })]
-        : [el('div', { className: 'row end' }, [
-            el('button', { className: 'primary', textContent: 'Enregistrer les permissions', onclick: () => saveAccount(account.name, checkedPermissions(perms)) }),
+        ? [el('p', { className: 'hint', textContent: 'C\'est ton compte : un autre compte avec la permission « Comptes » peut changer tes permissions.' })]
+        : [el('div', { className: 'actions' }, [
+            el('button', { className: 'primary small', textContent: 'Enregistrer les permissions', onclick: (e) => busy(e.currentTarget, () => saveAccount(account.name, checkedPermissions(perms))) }),
           ])]),
     ]);
   });
   $('account-list').replaceChildren(ownerCard, ...cards);
 }
 
-async function loadAccounts() {
-  try {
-    renderAccounts(await api('GET', '/api/accounts'));
-  } catch (err) {
-    toast(err.message, true);
-  }
+function loadAccounts() {
+  return loadTab('accounts', async () => renderAccounts(await api('GET', '/api/accounts')));
 }
 
 $('account-form').onsubmit = async (event) => {
   event.preventDefault();
   const form = event.target;
-  try {
-    renderAccounts(await api('POST', '/api/accounts', {
-      name: form.name.value.trim(),
-      password: form.password.value,
-      permissions: checkedPermissions($('account-form-perms')),
-    }));
-    toast(`Compte ${form.name.value.trim()} créé`);
-    form.reset();
-  } catch (err) {
-    toast(err.message, true);
-  }
+  if (!form.reportValidity()) return;
+  await busy(form.querySelector('[type=submit]'), async () => {
+    try {
+      renderAccounts(await api('POST', '/api/accounts', {
+        name: form.name.value.trim(),
+        password: form.password.value,
+        permissions: checkedPermissions($('account-form-perms')),
+      }));
+      toast(`Compte ${form.name.value.trim()} créé`);
+      form.reset();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
 };
 
 async function saveAccount(name, permissions) {
@@ -1480,10 +1813,14 @@ async function saveAccount(name, permissions) {
 }
 
 async function resetAccountPassword(name) {
-  const password = prompt(`Nouveau mot de passe pour ${name} (8 caractères minimum) :`);
-  if (!password) return;
+  const answer = await ask({
+    title: `Nouveau mot de passe pour ${name}`,
+    confirm: 'Changer',
+    fields: [{ name: 'password', label: 'Nouveau mot de passe', type: 'password', minlength: 8, placeholder: '8 caractères minimum' }],
+  });
+  if (!answer) return;
   try {
-    renderAccounts(await api('PUT', '/api/accounts', { name, password }));
+    renderAccounts(await api('PUT', '/api/accounts', { name, password: answer.password }));
     toast(`Mot de passe de ${name} changé`);
   } catch (err) {
     toast(err.message, true);
@@ -1491,7 +1828,8 @@ async function resetAccountPassword(name) {
 }
 
 async function deleteAccount(name) {
-  if (!confirm(`Supprimer le compte ${name} ? Il sera déconnecté tout de suite.`)) return;
+  const ok = await ask({ title: `Supprimer le compte ${name} ?`, message: 'Il sera déconnecté tout de suite.', confirm: 'Supprimer', danger: true });
+  if (!ok) return;
   try {
     renderAccounts(await api('DELETE', `/api/accounts?name=${encodeURIComponent(name)}`));
     toast(`Compte ${name} supprimé`);
@@ -1501,12 +1839,17 @@ async function deleteAccount(name) {
 }
 
 $('btn-my-password').onclick = async () => {
-  const current = prompt('Mot de passe actuel :');
-  if (!current) return;
-  const password = prompt('Nouveau mot de passe (8 caractères minimum) :');
-  if (!password) return;
+  const answer = await ask({
+    title: 'Changer mon mot de passe',
+    confirm: 'Changer',
+    fields: [
+      { name: 'current', label: 'Mot de passe actuel', type: 'password' },
+      { name: 'password', label: 'Nouveau mot de passe', type: 'password', minlength: 8, placeholder: '8 caractères minimum' },
+    ],
+  });
+  if (!answer) return;
   try {
-    await api('POST', '/api/me/password', { current, password });
+    await api('POST', '/api/me/password', { current: answer.current, password: answer.password });
     toast('Mot de passe changé');
   } catch (err) {
     toast(err.message, true);
@@ -1527,20 +1870,23 @@ function renderGallery({ photos, requests }) {
         el('img', { src: galleryImage(photo.id), alt: photo.name, loading: 'lazy' }),
         el('div', { className: 'photo-info' }, [
           el('strong', { textContent: photo.name }),
-          el('small', { className: 'muted', textContent: photo.player ? `Proposée par ${photo.player}` : `Ajoutée par ${photo.addedBy}` }),
+          el('small', { className: 'muted', textContent: `${photo.player ? `Proposée par ${photo.player}` : `Ajoutée par ${photo.addedBy}`}${photo.visible ? '' : ' · cachée'}` }),
         ]),
         el('div', { className: 'photo-actions' }, [
-          el('button', { className: 'ghost small', textContent: '←', title: 'Plus tôt dans le carrousel', disabled: i === 0, onclick: () => galleryAction('POST', '/api/gallery/move', { id: photo.id, direction: -1 }) }),
-          el('button', { className: 'ghost small', textContent: '→', title: 'Plus tard dans le carrousel', disabled: i === photos.length - 1, onclick: () => galleryAction('POST', '/api/gallery/move', { id: photo.id, direction: 1 }) }),
+          el('button', { className: 'ghost small', textContent: '←', title: 'Plus tôt dans le carrousel', ariaLabel: 'Plus tôt dans le carrousel', disabled: i === 0, onclick: () => galleryAction('POST', '/api/gallery/move', { id: photo.id, direction: -1 }) }),
+          el('button', { className: 'ghost small', textContent: '→', title: 'Plus tard dans le carrousel', ariaLabel: 'Plus tard dans le carrousel', disabled: i === photos.length - 1, onclick: () => galleryAction('POST', '/api/gallery/move', { id: photo.id, direction: 1 }) }),
           el('button', {
             className: 'ghost small',
             textContent: photo.visible ? 'Cacher' : 'Afficher',
             onclick: () => galleryAction('POST', '/api/gallery/visible', { id: photo.id, visible: !photo.visible }),
           }),
           el('button', {
-            className: 'danger',
+            className: 'danger small',
             textContent: 'Supprimer',
-            onclick: () => confirm(`Supprimer « ${photo.name} » ?`) && galleryAction('DELETE', `/api/gallery?id=${encodeURIComponent(photo.id)}`),
+            onclick: async () => {
+              const ok = await ask({ title: `Supprimer « ${photo.name} » ?`, message: 'La photo sera retirée du carrousel du launcher.', confirm: 'Supprimer', danger: true });
+              if (ok) galleryAction('DELETE', `/api/gallery?id=${encodeURIComponent(photo.id)}`, undefined, 'Photo supprimée');
+            },
           }),
         ]),
       ]),
@@ -1548,29 +1894,47 @@ function renderGallery({ photos, requests }) {
   );
   $('gallery-requests-card').hidden = requests.length === 0;
   $('gallery-requests-count').textContent = String(requests.length);
+  setGalleryCount(requests.length);
   $('gallery-requests').replaceChildren(
     ...requests.map((request) =>
       el('div', { className: 'photo' }, [
-        el('a', { href: galleryImage(request.id, true), target: '_blank' }, [el('img', { src: galleryImage(request.id, true), alt: request.name, loading: 'lazy' })]),
+        el('a', { href: galleryImage(request.id, true), target: '_blank', ariaLabel: `Voir la photo de ${request.player} en grand` }, [el('img', { src: galleryImage(request.id, true), alt: request.name, loading: 'lazy' })]),
         el('div', { className: 'photo-info' }, [
           el('strong', { textContent: request.player }),
           el('small', { className: 'muted', textContent: `${request.name} · ${when(request.sentAt)}` }),
         ]),
         el('div', { className: 'photo-actions' }, [
           el('button', { className: 'primary small', textContent: 'Approuver', onclick: () => galleryAction('POST', '/api/gallery/approve', { id: request.id }, `Photo de ${request.player} ajoutée au carrousel`) }),
-          el('button', { className: 'danger', textContent: 'Refuser', onclick: () => galleryAction('POST', '/api/gallery/deny', { id: request.id }, 'Demande refusée') }),
+          el('button', {
+            className: 'danger small',
+            textContent: 'Refuser',
+            onclick: async () => {
+              const ok = await ask({ title: `Refuser la photo de ${request.player} ?`, message: 'La demande sera supprimée.', confirm: 'Refuser', danger: true });
+              if (ok) galleryAction('POST', '/api/gallery/deny', { id: request.id }, 'Demande refusée');
+            },
+          }),
         ]),
       ]),
     ),
   );
 }
 
-async function loadGallery() {
+// Pending players' photos: a counter next to "Photos" in the menu.
+function setGalleryCount(n) {
+  $('nav-gallery-count').hidden = !n;
+  $('nav-gallery-count').textContent = String(n);
+  $('nav-gallery-count').title = `${n} demande(s) des joueurs`;
+}
+async function refreshGalleryCount() {
   try {
-    renderGallery(await api('GET', '/api/gallery'));
-  } catch (err) {
-    toast(err.message, true);
+    setGalleryCount((await api('GET', '/api/gallery')).requests.length);
+  } catch {
+    // only a hint
   }
+}
+
+function loadGallery() {
+  return loadTab('gallery', async () => renderGallery(await api('GET', '/api/gallery')));
 }
 
 async function galleryAction(method, url, body, done) {
@@ -1615,3 +1979,589 @@ drop.addEventListener('drop', (event) => {
   drop.classList.remove('over');
   uploadPhotos(event.dataTransfer.files);
 });
+
+// ---------- Launcher stats (anonymous telemetry of the Electron and Rust launchers) ----------
+
+const lx = { data: null, filter: { q: '', launcher: '', channel: '', os: '' }, shown: 50, day: null };
+const nf = new Intl.NumberFormat('fr-CA');
+const pf = new Intl.NumberFormat('fr-CA', { style: 'percent', maximumFractionDigits: 0 });
+const num = (n) => nf.format(Number(n) || 0);
+const pct = (part, total) => (total ? pf.format(part / total) : '-');
+const LAUNCHER_NAMES = { electron: 'Electron', rust: 'Rust' };
+const CHANNEL_NAMES = { official: 'Officiel', beta: 'Bêta' };
+const OS_NAMES = { windows: 'Windows', linux: 'Linux', macos: 'macOS' };
+const OUTCOME_NAMES = { success: 'Transféré', failed: 'Échec', rolled_back: 'Retour arrière' };
+const dayFormat = new Intl.DateTimeFormat('fr-CA', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+const dayLong = new Intl.DateTimeFormat('fr-CA', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
+const fmtDay = (date, long = false) => (long ? dayLong : dayFormat).format(new Date(`${date}T00:00:00Z`));
+function fmtMs(ms) {
+  if (ms === null || ms === undefined || Number.isNaN(Number(ms))) return '-';
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  if (ms < 60_000) return `${(ms / 1000).toLocaleString('fr-CA', { maximumFractionDigits: 1 })} s`;
+  return `${Math.floor(ms / 60_000)} min ${String(Math.round((ms % 60_000) / 1000)).padStart(2, '0')} s`;
+}
+function ago(iso) {
+  if (!iso) return '-';
+  const s = (Date.now() - Date.parse(iso)) / 1000;
+  if (s < 90) return 'à l\'instant';
+  if (s < 3600) return `il y a ${Math.round(s / 60)} min`;
+  if (s < 86400) return `il y a ${Math.round(s / 3600)} h`;
+  if (s < 30 * 86400) return `il y a ${Math.round(s / 86400)} j`;
+  return when(iso);
+}
+
+function svg(tag, attrs = {}, children = []) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [key, value] of Object.entries(attrs)) if (value !== undefined && value !== null) node.setAttribute(key, value);
+  node.append(...children);
+  return node;
+}
+
+// Shared tooltip: [data-tip] elements show it on hover, focus or tap. Charts call showTip() directly.
+function showTip(content, x, y) {
+  const tip = $('tip');
+  tip.replaceChildren(...(Array.isArray(content) ? content : [content]));
+  tip.hidden = false;
+  const rect = tip.getBoundingClientRect();
+  const left = Math.min(Math.max(8, x - rect.width / 2), window.innerWidth - rect.width - 8);
+  const top = y - rect.height - 12 < 8 ? y + 16 : y - rect.height - 12;
+  tip.style.left = `${left}px`;
+  tip.style.top = `${top}px`;
+}
+const hideTip = () => ($('tip').hidden = true);
+function tipFor(target) {
+  const rect = target.getBoundingClientRect();
+  showTip(el('span', { textContent: target.dataset.tip }), rect.left + rect.width / 2, rect.top);
+}
+document.addEventListener('pointerover', (event) => {
+  const target = event.target.closest?.('[data-tip]');
+  if (target && event.pointerType === 'mouse') tipFor(target);
+});
+document.addEventListener('pointerout', (event) => {
+  if (event.target.closest?.('[data-tip]') && event.pointerType === 'mouse') hideTip();
+});
+document.addEventListener('focusin', (event) => {
+  const target = event.target.closest?.('[data-tip]');
+  if (target) tipFor(target);
+});
+document.addEventListener('focusout', (event) => {
+  if (event.target.closest?.('[data-tip]')) hideTip();
+});
+document.addEventListener('click', (event) => {
+  const target = event.target.closest?.('[data-tip]');
+  if (target) tipFor(target);
+  else if (!event.target.closest?.('.chart')) hideTip();
+});
+window.addEventListener('scroll', hideTip, { passive: true });
+
+function loadLauncherStats() {
+  return loadTab('launcher', async () => {
+    if (!lx.data) $('lx-body').replaceChildren(lxSkeleton());
+    try {
+      lx.data = await api('GET', '/api/launcher/stats');
+    } catch (err) {
+      if (!lx.data) $('lx-body').replaceChildren();
+      throw err.status === 404 ? new Error('le site ne connaît pas encore les stats du launcher (mise à jour du serveur requise)') : err;
+    }
+    renderLauncher();
+  });
+}
+$('btn-lx-refresh').onclick = (event) => busy(event.currentTarget, loadLauncherStats);
+
+function lxSkeleton() {
+  return el('div', { className: 'lx', ariaLabel: 'Chargement' }, [
+    el('div', { className: 'lx-kpis' }, [1, 2, 3, 4].map(() => el('div', { className: 'skeleton kpi-skel' }))),
+    el('div', { className: 'skeleton chart-skel' }),
+  ]);
+}
+
+function lxIsEmpty(d) {
+  const daily = (d.daily || []).some((x) => x.starts || x.launches || x.errors || x.probes || x.migrations || x.active);
+  return !d.installs?.length && !d.active?.d30 && !daily;
+}
+
+function renderLauncher() {
+  const d = lx.data;
+  $('lx-updated').textContent = d.generatedAt ? `Données de ${new Date(d.generatedAt).toLocaleTimeString('fr-CA', { hour: '2-digit', minute: '2-digit' })}` : '';
+  if (lxIsEmpty(d)) {
+    $('lx-body').replaceChildren(
+      el('div', { className: 'empty-state lx-empty' }, [
+        icon('rocket', 'ic big'),
+        el('strong', { textContent: 'Les données arriveront avec la 1.5.1' }),
+        el('p', {
+          className: 'muted',
+          textContent:
+            'Dès que les joueurs auront le launcher 1.5.1 (ou le nouveau launcher), tu verras ici les launchers actifs, les versions, le test de compatibilité et le transfert vers le nouveau launcher.',
+        }),
+      ]),
+    );
+    return;
+  }
+  const versions = d.versions || [];
+  const total = versions.reduce((s, v) => s + v.count, 0);
+  const rust = versions.filter((v) => v.launcher === 'rust').reduce((s, v) => s + v.count, 0);
+  const probe = d.probe || { ok: 0, fail: 0, reasons: [] };
+  const probed = probe.ok + probe.fail;
+
+  const kpis = el('div', { className: 'lx-kpis' }, [
+    el('div', { className: 'kpi hero' }, [
+      el('div', {}, [el('span', { className: 'kpi-label', textContent: 'Launchers actifs' }), el('p', { className: 'kpi-foot', textContent: 'Installations vues au moins une fois' })]),
+      el('div', { className: 'kpi-trio' }, [
+        ['24 h', d.active?.d1],
+        ['7 jours', d.active?.d7],
+        ['30 jours', d.active?.d30],
+      ].map(([label, value]) => el('div', {}, [el('strong', { textContent: num(value) }), el('span', { className: 'kpi-foot', textContent: label })]))),
+    ]),
+    el('div', { className: 'kpi' }, [
+      el('span', { className: 'kpi-label', textContent: 'Sur le nouveau launcher' }),
+      el('strong', { textContent: pct(rust, total) }),
+      el('div', { className: 'kpi-meter', role: 'img', ariaLabel: `${rust} sur ${total}` }, [meterFill(rust, total)]),
+      el('span', { className: 'kpi-foot', textContent: `${num(rust)} sur ${num(total)} (30 j)` }),
+    ]),
+    el('div', { className: 'kpi' }, [
+      el('span', { className: 'kpi-label', textContent: 'Test de compatibilité OK' }),
+      el('strong', { textContent: pct(probe.ok, probed) }),
+      el('div', { className: 'kpi-meter', role: 'img', ariaLabel: `${probe.ok} sur ${probed}` }, [meterFill(probe.ok, probed)]),
+      el('span', { className: 'kpi-foot', textContent: `${num(probe.ok)} sur ${num(probed)} testés` }),
+    ]),
+    el('div', { className: 'kpi' }, [
+      el('span', { className: 'kpi-label', textContent: 'Erreurs (30 j)' }),
+      el('strong', { textContent: num((d.daily || []).reduce((s, x) => s + (x.errors || 0), 0)) }),
+      el('span', { className: 'kpi-foot', textContent: `${num((d.errors || []).length)} code(s) différent(s)` }),
+    ]),
+  ]);
+
+  $('lx-body').replaceChildren(
+    el('div', { className: 'lx' }, [
+      kpis,
+      lxDailyCard(d.daily || []),
+      el('div', { className: 'grid-2' }, [lxVersionsCard(versions, total), lxOsCard(d.os || [])]),
+      el('div', { className: 'grid-2' }, [lxProbeCard(probe), lxFunnelCard(d.migration || {})]),
+      lxDurationsCard(d.durations || {}),
+      lxErrorsCard(d.errors || []),
+      lxInstallsCard(),
+    ]),
+  );
+  drawDaily();
+}
+
+function meterFill(part, total) {
+  const fill = el('i');
+  fill.style.width = `${total ? Math.round((part / total) * 100) : 0}%`;
+  return fill;
+}
+
+function card(title, sub, children) {
+  return el('div', { className: 'card' }, [
+    el('h2', { className: 'card-title', textContent: title }),
+    ...(sub ? [el('p', { className: 'hint card-sub', textContent: sub })] : []),
+    ...children,
+  ]);
+}
+
+// ---- Daily activity: 3 lines (starts, game launches, errors), crosshair + tooltip on hover/tap, arrows on keyboard ----
+
+const DAILY_SERIES = [
+  { key: 'starts', label: 'Démarrages', sw: 'sw-sky' },
+  { key: 'launches', label: 'Lancements du jeu', sw: 'sw-green' },
+  { key: 'errors', label: 'Erreurs', sw: 'sw-red', dash: true },
+];
+
+function lxDailyCard(daily) {
+  const totals = Object.fromEntries(DAILY_SERIES.map((s) => [s.key, daily.reduce((sum, x) => sum + (x[s.key] || 0), 0)]));
+  return card('Activité par jour', '30 derniers jours. Touche ou survole le graphique pour voir un jour.', [
+    el('div', { className: 'legend' }, DAILY_SERIES.map((s) =>
+      el('span', {}, [el('i', { className: `sw line ${s.dash ? 'dash' : s.sw}` }), `${s.label} · ${num(totals[s.key])}`]),
+    )),
+    el('div', { className: 'chart-wrap', id: 'lx-daily' }),
+    el('details', { className: 'table-view' }, [
+      el('summary', { className: 'hint', textContent: 'Voir les chiffres en tableau' }),
+      el('table', { className: 'files compact-table' }, [
+        el('thead', {}, [el('tr', {}, ['Jour', 'Actifs', 'Démarrages', 'Lancements', 'Erreurs', 'Tests', 'Transferts'].map((t) => el('th', { textContent: t })))]),
+        labeled(el('tbody', {}, [...daily].reverse().map((x) =>
+          el('tr', {}, [fmtDay(x.date), x.active, x.starts, x.launches, x.errors, x.probes, x.migrations].map((v, i) =>
+            el('td', { textContent: i === 0 ? v : num(v) }),
+          )),
+        ))),
+      ]),
+    ]),
+  ]);
+}
+
+let dailyResize = null;
+function drawDaily() {
+  const wrap = $('lx-daily');
+  if (!wrap) return;
+  const daily = lx.data.daily || [];
+  const width = Math.max(280, wrap.clientWidth);
+  const height = width < 500 ? 190 : 240;
+  const pad = { l: 34, r: 10, t: 10, b: 26 };
+  const plotW = width - pad.l - pad.r;
+  const plotH = height - pad.t - pad.b;
+  const max = Math.max(1, ...daily.flatMap((x) => DAILY_SERIES.map((s) => x[s.key] || 0)));
+  const step = niceStep(max / 4);
+  const top = Math.ceil(max / step) * step;
+  const n = daily.length;
+  const xAt = (i) => pad.l + (n <= 1 ? plotW / 2 : (i / (n - 1)) * plotW);
+  const yAt = (v) => pad.t + plotH - (v / top) * plotH;
+
+  const grid = [];
+  for (let v = 0; v <= top; v += step) {
+    grid.push(svg('line', { class: 'grid', x1: pad.l, x2: width - pad.r, y1: yAt(v), y2: yAt(v) }));
+    grid.push(svg('text', { class: 'axis-label', x: pad.l - 6, y: yAt(v) + 4, 'text-anchor': 'end' }, [num(v)]));
+  }
+  const labelEvery = width < 500 ? 7 : 5;
+  daily.forEach((x, i) => {
+    if ((n - 1 - i) % labelEvery === 0) {
+      grid.push(svg('text', { class: 'axis-label', x: xAt(i), y: height - 6, 'text-anchor': i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle' }, [fmtDay(x.date)]));
+    }
+  });
+  const path = (key) => daily.map((x, i) => `${i ? 'L' : 'M'}${xAt(i).toFixed(1)},${yAt(x[key] || 0).toFixed(1)}`).join('');
+  const area = n ? `${path('starts')}L${xAt(n - 1).toFixed(1)},${yAt(0)}L${xAt(0).toFixed(1)},${yAt(0)}Z` : '';
+  const cross = svg('line', { class: 'cross', y1: pad.t, y2: pad.t + plotH, visibility: 'hidden' });
+  const dots = DAILY_SERIES.map((s) => svg('circle', { class: `dot dot-${s.key}`, r: 4.5, visibility: 'hidden' }));
+  const chart = svg('svg', {
+    class: 'chart',
+    viewBox: `0 0 ${width} ${height}`,
+    width,
+    height,
+    tabindex: 0,
+    role: 'img',
+    'aria-label': `Activité des 30 derniers jours. Utilise les flèches pour parcourir les jours.`,
+  }, [
+    svg('defs', {}, [
+      svg('linearGradient', { id: 'lx-grad-starts', x1: 0, y1: 0, x2: 0, y2: 1 }, [
+        svg('stop', { offset: 0, 'stop-color': '#7cc4ff', 'stop-opacity': 0.22 }),
+        svg('stop', { offset: 1, 'stop-color': '#7cc4ff', 'stop-opacity': 0 }),
+      ]),
+    ]),
+    ...grid,
+    svg('path', { class: 'area-starts', d: area }),
+    ...DAILY_SERIES.map((s) => svg('path', { class: `series s-${s.key}`, d: path(s.key) })),
+    cross,
+    ...dots,
+    svg('rect', { class: 'hit', x: pad.l - 6, y: 0, width: plotW + 12, height: pad.t + plotH }),
+  ]);
+
+  const select = (i, clientPoint) => {
+    if (i === null || !daily[i]) {
+      cross.setAttribute('visibility', 'hidden');
+      dots.forEach((dot) => dot.setAttribute('visibility', 'hidden'));
+      lx.day = null;
+      return hideTip();
+    }
+    lx.day = i;
+    const x = daily[i];
+    cross.setAttribute('x1', xAt(i));
+    cross.setAttribute('x2', xAt(i));
+    cross.setAttribute('visibility', 'visible');
+    DAILY_SERIES.forEach((s, k) => {
+      dots[k].setAttribute('cx', xAt(i));
+      dots[k].setAttribute('cy', yAt(x[s.key] || 0));
+      dots[k].setAttribute('visibility', 'visible');
+    });
+    const rect = chart.getBoundingClientRect();
+    const px = clientPoint ? clientPoint.x : rect.left + (xAt(i) / width) * rect.width;
+    const py = rect.top + (Math.min(...DAILY_SERIES.map((s) => yAt(x[s.key] || 0))) / height) * rect.height;
+    const row = (label, value, sw) =>
+      el('div', { className: 'tip-row' }, [el('span', {}, [...(sw ? [el('i', { className: `sw ${sw}` })] : []), label]), el('b', { textContent: num(value) })]);
+    showTip([
+      el('strong', { textContent: fmtDay(x.date, true) }),
+      ...DAILY_SERIES.map((s) => row(s.label, x[s.key], s.sw)),
+      row('Launchers actifs', x.active),
+      row('Tests de compatibilité', x.probes),
+      row('Transferts', x.migrations),
+    ], px, py);
+  };
+  const indexAt = (clientX) => {
+    const rect = chart.getBoundingClientRect();
+    const x = ((clientX - rect.left) / rect.width) * width;
+    return Math.max(0, Math.min(n - 1, Math.round(((x - pad.l) / plotW) * (n - 1))));
+  };
+  chart.addEventListener('pointermove', (event) => select(indexAt(event.clientX), { x: event.clientX }));
+  chart.addEventListener('pointerdown', (event) => select(indexAt(event.clientX), { x: event.clientX }));
+  chart.addEventListener('pointerleave', (event) => event.pointerType === 'mouse' && select(null));
+  chart.addEventListener('blur', () => select(null));
+  chart.addEventListener('keydown', (event) => {
+    if (!n) return;
+    const keys = { ArrowLeft: -1, ArrowRight: 1, Home: -Infinity, End: Infinity };
+    if (!(event.key in keys)) return;
+    event.preventDefault();
+    const current = lx.day === null ? n - 1 : lx.day;
+    select(Math.max(0, Math.min(n - 1, current + keys[event.key])));
+  });
+  wrap.replaceChildren(chart);
+}
+function niceStep(raw) {
+  if (raw <= 1) return 1;
+  const pow = 10 ** Math.floor(Math.log10(raw));
+  const f = raw / pow;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * pow;
+}
+window.addEventListener('resize', () => {
+  clearTimeout(dailyResize);
+  dailyResize = setTimeout(() => !$('tab-launcher').hidden && lx.data && drawDaily(), 150);
+});
+
+function barRow({ label, badges = [], value, total, fill, tip }) {
+  const track = el('div', { className: 'bar-track' }, [el('i', { className: fill })]);
+  track.firstChild.style.width = `${total ? Math.max(1.5, (value / total) * 100) : 0}%`;
+  return el('div', { className: 'bar-row', tabIndex: 0, dataset: { tip: tip || `${label} : ${num(value)} (${pct(value, total)})` } }, [
+    el('div', { className: 'bar-label' }, [el('span', { textContent: label }), ...badges]),
+    el('div', { className: 'bar-value' }, [num(value), el('small', { textContent: pct(value, total) })]),
+    track,
+  ]);
+}
+function setDataset(node, data) {
+  Object.assign(node.dataset, data);
+  return node;
+}
+
+function lxVersionsCard(versions, total) {
+  const byLauncher = { electron: 0, rust: 0 };
+  versions.forEach((v) => (byLauncher[v.launcher] = (byLauncher[v.launcher] || 0) + v.count));
+  const split = el('div', { className: 'split', role: 'img', ariaLabel: `Electron ${byLauncher.electron}, Rust ${byLauncher.rust}` }, [
+    ...['electron', 'rust'].filter((k) => byLauncher[k]).map((k) => {
+      const part = setDataset(el('i', { className: k === 'rust' ? 'fill-green' : 'fill-sky', tabIndex: 0 }), { tip: `${LAUNCHER_NAMES[k]} : ${num(byLauncher[k])} (${pct(byLauncher[k], total)})` });
+      part.style.width = `${(byLauncher[k] / total) * 100}%`;
+      return part;
+    }),
+  ]);
+  const sorted = [...versions].sort((a, b) => (a.launcher === b.launcher ? b.count - a.count : a.launcher === 'rust' ? -1 : 1));
+  return card('Versions', 'Installations vues dans les 30 derniers jours, par leur dernière version.', [
+    el('div', { className: 'legend' }, [
+      el('span', {}, [el('i', { className: 'sw sw-sky' }), `Electron (ancien) · ${num(byLauncher.electron)}`]),
+      el('span', {}, [el('i', { className: 'sw sw-green' }), `Rust (nouveau) · ${num(byLauncher.rust)}`]),
+    ]),
+    split,
+    sorted.length
+      ? el('div', { className: 'bars' }, sorted.map((v) =>
+          barRow({
+            label: `${LAUNCHER_NAMES[v.launcher] || v.launcher} ${v.version}`,
+            badges: [el('span', { className: `badge ${v.channel === 'beta' ? 'warn' : 'off'}`, textContent: CHANNEL_NAMES[v.channel] || v.channel })],
+            value: v.count,
+            total,
+            fill: v.launcher === 'rust' ? 'fill-green' : 'fill-sky',
+          }),
+        ))
+      : el('p', { className: 'empty-inline', textContent: 'Aucune version pour l\'instant.' }),
+  ]);
+}
+
+function lxOsCard(list) {
+  const total = list.reduce((s, x) => s + x.count, 0);
+  const sorted = [...list].sort((a, b) => b.count - a.count);
+  return card('Systèmes', 'Système d\'exploitation et architecture.', [
+    sorted.length
+      ? el('div', { className: 'bars' }, sorted.map((x) =>
+          barRow({ label: `${OS_NAMES[x.os] || x.os}`, badges: [el('span', { className: 'badge off', textContent: x.arch || '?' })], value: x.count, total, fill: 'fill-mint' }),
+        ))
+      : el('p', { className: 'empty-inline', textContent: 'Aucune donnée.' }),
+  ]);
+}
+
+function lxProbeCard(probe) {
+  const total = probe.ok + probe.fail;
+  const r = 52;
+  const c = 2 * Math.PI * r;
+  const okLen = total ? (probe.ok / total) * c : 0;
+  const gap = probe.ok && probe.fail ? 3 : 0;
+  const donut = svg('svg', { class: 'donut', viewBox: '0 0 132 132', role: 'img', 'aria-label': `${probe.ok} OK, ${probe.fail} en échec` }, [
+    svg('circle', { class: 'track', cx: 66, cy: 66, r, fill: 'none', 'stroke-width': 14 }),
+    ...(total
+      ? [
+          svg('circle', { class: 'seg-ok', cx: 66, cy: 66, r, fill: 'none', 'stroke-width': 14, 'stroke-dasharray': `${Math.max(0, okLen - gap)} ${c}`, transform: 'rotate(-90 66 66)', 'stroke-linecap': 'butt' }),
+          svg('circle', { class: 'seg-fail', cx: 66, cy: 66, r, fill: 'none', 'stroke-width': 14, 'stroke-dasharray': `${Math.max(0, c - okLen - gap)} ${c}`, 'stroke-dashoffset': -okLen, transform: 'rotate(-90 66 66)' }),
+        ]
+      : []),
+    svg('text', { class: 'big', x: 66, y: 68, 'text-anchor': 'middle' }, [total ? pct(probe.ok, total) : '-']),
+    svg('text', { class: 'lbl', x: 66, y: 86, 'text-anchor': 'middle' }, ['OK']),
+  ]);
+  const reasons = [...(probe.reasons || [])].sort((a, b) => b.count - a.count);
+  return card('Test de compatibilité', 'Dernier test du nouveau launcher fait en silence par chaque installation Electron.', [
+    el('div', { className: 'donut-row' }, [
+      donut,
+      el('div', { className: 'donut-facts' }, [
+        el('span', {}, [el('i', { className: 'sw sw-green' }), el('b', { textContent: num(probe.ok) }), 'compatibles']),
+        el('span', {}, [el('i', { className: 'sw sw-red' }), el('b', { textContent: num(probe.fail) }), 'en échec']),
+        el('span', { className: 'hint', textContent: `${num(total)} installation(s) testée(s)` }),
+      ]),
+    ]),
+    reasons.length
+      ? el('div', { className: 'reasons' }, [
+          el('strong', { className: 'small', textContent: 'Raisons des échecs' }),
+          ...reasons.map((x) => {
+            const players = x.players || [];
+            const shown = players.slice(0, 12);
+            return el('div', { className: 'reason' }, [
+              el('div', { className: 'reason-head' }, [el('span', { className: 'mono', textContent: x.reason || '(sans raison)' }), el('span', { className: 'badge bad', textContent: num(x.count) })]),
+              players.length
+                ? el('div', { className: 'chips' }, [
+                    ...shown.map((p) => el('span', { textContent: p })),
+                    ...(players.length > shown.length ? [el('span', { textContent: `+${players.length - shown.length}` })] : []),
+                  ])
+                : el('span', { className: 'hint', textContent: 'Joueurs non connectés' }),
+            ]);
+          }),
+        ])
+      : el('p', { className: 'hint', textContent: probe.fail ? '' : 'Aucun échec.' }),
+  ]);
+}
+
+function lxFunnelCard(m) {
+  const base = Math.max(m.electron || 0, m.probedOk || 0, m.migrated || 0, 1);
+  const step = (label, value, fill, of, ofLabel) => {
+    const track = el('div', { className: 'bar-track' }, [el('i', { className: fill })]);
+    track.firstChild.style.width = `${Math.max(1, ((value || 0) / base) * 100)}%`;
+    const share = of !== undefined ? pct(value || 0, of) : '';
+    return el('div', { className: 'funnel-step', tabIndex: 0, dataset: { tip: `${label} : ${num(value)}${share !== '' ? ` (${share} ${ofLabel})` : ''}` } }, [
+      el('div', { className: 'bar-label', textContent: label }),
+      el('div', { className: 'bar-value' }, [num(value), ...(share !== '' ? [el('small', { textContent: share })] : [])]),
+      track,
+    ]);
+  };
+  const reasons = [...(m.reasons || [])].sort((a, b) => b.count - a.count);
+  return card('Transfert vers le nouveau launcher', 'Installations Electron → test OK → transférées. Les retours arrière et échecs sont comptés à part.', [
+    el('div', { className: 'funnel' }, [
+      step('Electron (éligibles)', m.electron, 'fill-sky'),
+      step('Test de compatibilité OK', m.probedOk, 'fill-mint', m.electron, 'des éligibles'),
+      step('Transférées', m.migrated, 'fill-green', m.probedOk, 'des testées OK'),
+      el('div', { className: 'funnel-split' }, [
+        step('Retour arrière', m.rolledBack, 'fill-amber'),
+        step('Échecs', m.failed, 'fill-red'),
+      ]),
+    ]),
+    ...(reasons.length
+      ? [
+          el('div', { className: 'reasons' }, [
+            el('strong', { className: 'small', textContent: 'Raisons des échecs et retours arrière' }),
+            ...reasons.map((x) => el('div', { className: 'reason-head' }, [el('span', { className: 'mono', textContent: x.reason || '(sans raison)' }), el('span', { className: 'badge warn', textContent: num(x.count) })])),
+          ]),
+        ]
+      : []),
+  ]);
+}
+
+function lxDurationsCard(dur) {
+  const item = (label, value) => el('div', { className: 'dur' }, [el('span', { textContent: label }), el('strong', { textContent: fmtMs(value) })]);
+  return card('Durées', 'Démarrage du launcher et préparation du jeu (de JOUER jusqu\'au lancement de Minecraft).', [
+    el('div', { className: 'dur-grid' }, [
+      item('Démarrage · moyenne', dur.startupMsAvg),
+      item('Démarrage · 90 %', dur.startupMsP90),
+      item('Préparation · moyenne', dur.prepMsAvg),
+      item('Préparation · 90 %', dur.prepMsP90),
+    ]),
+    el('p', { className: 'hint', textContent: '« 90 % » : 9 lancements sur 10 sont plus rapides que cette durée.' }),
+  ]);
+}
+
+function lxErrorsCard(errors) {
+  return card('Erreurs fréquentes', '30 derniers jours, les 20 plus fréquentes.', [
+    errors.length
+      ? el('table', { className: 'files' }, [
+          el('thead', {}, [el('tr', {}, ['Code', 'Nombre', 'Dernier message', 'Dernière fois'].map((t) => el('th', { textContent: t })))]),
+          labeled(el('tbody', {}, errors.map((e) =>
+            el('tr', {}, [
+              el('td', {}, [el('span', { className: 'mono', textContent: e.code })]),
+              el('td', {}, [el('span', { className: 'badge bad', textContent: num(e.count) })]),
+              el('td', { className: 'muted', textContent: e.lastMessage || '-' }),
+              el('td', { className: 'nowrap', textContent: ago(e.lastAt), title: when(e.lastAt) }),
+            ]),
+          ))),
+        ])
+      : el('p', { className: 'empty-inline', textContent: 'Aucune erreur dans les 30 derniers jours.' }),
+  ]);
+}
+// Rows built before the table is in the page: label them right away (the observer only watches existing tables).
+function labeled(tbody) {
+  queueMicrotask(() => labelTable(tbody));
+  return tbody;
+}
+
+function lxInstallsCard() {
+  const installs = lx.data.installs || [];
+  const options = (key, names, label) => {
+    const values = [...new Set(installs.map((i) => i[key]).filter(Boolean))].sort();
+    const select = el('select', { ariaLabel: label }, [
+      el('option', { value: '', textContent: label }),
+      ...values.map((v) => el('option', { value: v, textContent: names[v] || v, selected: lx.filter[key] === v })),
+    ]);
+    select.onchange = () => {
+      lx.filter[key] = select.value;
+      lx.shown = 50;
+      renderInstallRows();
+    };
+    return select;
+  };
+  const search = el('input', { placeholder: 'Rechercher (joueur, version, ID...)', value: lx.filter.q, ariaLabel: 'Rechercher une installation', type: 'search' });
+  search.oninput = () => {
+    lx.filter.q = search.value;
+    lx.shown = 50;
+    renderInstallRows();
+  };
+  const body = card('Installations', 'Les 300 installations vues le plus récemment. L\'ID est le début d\'un identifiant anonyme.', [
+    el('div', { className: 'lx-filters' }, [
+      el('label', { className: 'search' }, [icon('search'), search]),
+      options('launcher', LAUNCHER_NAMES, 'Launcher'),
+      options('channel', CHANNEL_NAMES, 'Canal'),
+      options('os', OS_NAMES, 'Système'),
+    ]),
+    el('p', { className: 'hint', id: 'lx-installs-count' }),
+    el('table', { className: 'files dense' }, [
+      el('thead', {}, [el('tr', {}, ['Installation', 'Joueur', 'Launcher', 'Système', 'Vu', 'Test', 'Transfert'].map((t) => el('th', { textContent: t })))]),
+      el('tbody', { id: 'lx-installs' }),
+    ]),
+    el('p', { className: 'empty-inline', id: 'lx-installs-empty', hidden: true, textContent: 'Aucune installation ne correspond aux filtres.' }),
+    el('div', { className: 'lx-more' }, [el('button', { className: 'ghost small', id: 'btn-lx-more', textContent: 'Afficher plus', onclick: () => ((lx.shown += 100), renderInstallRows()) })]),
+  ]);
+  queueMicrotask(renderInstallRows);
+  return body;
+}
+
+function renderInstallRows() {
+  const tbody = $('lx-installs');
+  if (!tbody) return;
+  const { q, launcher, channel, os } = lx.filter;
+  const needle = q.trim().toLowerCase();
+  const list = (lx.data.installs || []).filter((i) =>
+    (!launcher || i.launcher === launcher) &&
+    (!channel || i.channel === channel) &&
+    (!os || i.os === os) &&
+    (!needle || [i.id, i.player, i.version, i.osVersion, i.arch, i.probe?.reason, i.migration?.reason].some((v) => v && String(v).toLowerCase().includes(needle))),
+  );
+  $('lx-installs-count').textContent = `${num(list.length)} installation(s)`;
+  $('lx-installs-empty').hidden = list.length > 0;
+  $('btn-lx-more').hidden = list.length <= lx.shown;
+  tbody.replaceChildren(
+    ...list.slice(0, lx.shown).map((i) => {
+      const probe = i.probe
+        ? el('span', { className: `badge ${i.probe.ok ? 'on' : 'bad'}`, textContent: i.probe.ok ? 'OK' : 'Échec', title: [i.probe.target && `v${i.probe.target}`, i.probe.reason].filter(Boolean).join(' · ') })
+        : el('span', { className: 'hint', textContent: '-' });
+      const mig = i.migration
+        ? el('span', {
+            className: `badge ${i.migration.outcome === 'success' ? 'on' : i.migration.outcome === 'rolled_back' ? 'warn' : 'bad'}`,
+            textContent: OUTCOME_NAMES[i.migration.outcome] || i.migration.outcome,
+            title: [i.migration.target && `v${i.migration.target}`, i.migration.step, i.migration.reason].filter(Boolean).join(' · '),
+          })
+        : el('span', { className: 'hint', textContent: '-' });
+      const reason = (i.probe && !i.probe.ok && i.probe.reason) || (i.migration && i.migration.outcome !== 'success' && i.migration.reason);
+      return el('tr', {}, [
+        el('td', {}, [el('span', { className: 'mono', textContent: i.id })]),
+        el('td', { textContent: i.player || '-' }),
+        el('td', {}, [
+          el('span', { className: `badge ${i.launcher === 'rust' ? 'on' : 'sky'}`, textContent: `${LAUNCHER_NAMES[i.launcher] || i.launcher} ${i.version}` }),
+          ...(i.channel === 'beta' ? [document.createTextNode(' '), el('span', { className: 'badge warn', textContent: 'Bêta' })] : []),
+        ]),
+        el('td', { className: 'muted', textContent: `${OS_NAMES[i.os] || i.os} ${i.osVersion || ''} · ${i.arch || '?'}`.trim() }),
+        el('td', { className: 'nowrap', textContent: ago(i.lastSeen), title: when(i.lastSeen) }),
+        el('td', {}, [probe, ...(reason && i.probe && !i.probe.ok ? [el('small', { className: 'hint mono', textContent: ` ${i.probe.reason}` })] : [])]),
+        el('td', {}, [mig, ...(reason && i.migration && i.migration.outcome !== 'success' && i.migration.reason ? [el('small', { className: 'hint mono', textContent: ` ${i.migration.reason}` })] : [])]),
+      ]);
+    }),
+  );
+  labelTable(tbody);
+}
+
+// ---------- Start ----------
+
+showApp().catch(showLogin);
