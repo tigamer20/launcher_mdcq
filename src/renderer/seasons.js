@@ -19,6 +19,7 @@
   let running = false;
   let density = 1;
   let excluded = []; // logo and title rectangles: nothing is drawn there
+  let uiRects = []; // buttons, cards, banners, status line: solid shapes (leaves, petals, eggs, bats...) are not drawn there
   let anchors = {}; // where some decorations go (next to the brand, the news title...)
   const perf = { frames: 0, ms: 0 };
 
@@ -93,14 +94,14 @@
       });
     },
     layout(s) {
-      // the garland hangs along the top, from after the title bar's name to the right edge
-      const x0 = anchors.brandRight + 14, span = W - x0;
+      // the garland hangs along the top, from after the title bar's name to just before the window buttons
+      const x0 = anchors.brandRight + 14, x1 = Math.max(x0 + 120, anchors.controlsLeft - 12), span = x1 - x0;
       const loops = Math.max(2, Math.round(span / 170)), seg = span / loops;
       s.wire = [];
-      for (let x = x0; x <= W + 0.5; x += 4) s.wire.push([x, 1 + 13 * Math.sin(Math.PI * (((x - x0) % seg) / seg))]);
+      for (let x = x0; x <= x1 + 0.5; x += 4) s.wire.push([x, 1 + 13 * Math.sin(Math.PI * (((x - x0) % seg) / seg))]);
       s.lights = [];
       let i = 0;
-      for (let x = x0 + 14; x < W - 4; x += 30, i++) {
+      for (let x = x0 + 14; x < x1 - 4; x += 30, i++) {
         const y = 1 + 13 * Math.sin(Math.PI * (((x - x0) % seg) / seg));
         s.lights.push({ x, y, c: i % s.bulbColors.length, group: i % 3, tilt: rand(-0.25, 0.25) });
       }
@@ -130,22 +131,25 @@
       ctx.beginPath();
       s.wire.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
       ctx.stroke();
+      for (const l of s.lights) {
+        const on = 0.25 + 0.75 * (0.5 + 0.5 * Math.sin(t * 0.03 + l.group * 2.1));
+        put(s.bulbs[l.c], l.x, l.y + 6, 12, l.tilt, 1, 1, 0.45 + on * 0.55);
+      }
+      for (const st of s.stars) {
+        const a = Math.sin((Math.PI * st.age) / st.life);
+        put(s.star, st.x, st.y, st.size * (0.6 + 0.4 * a), st.age * st.spin, 1, 1, a);
+      }
+      resetTransform();
+    },
+    soft(s, t) {
       ctx.globalCompositeOperation = 'lighter';
       for (const l of s.lights) {
         const on = 0.25 + 0.75 * (0.5 + 0.5 * Math.sin(t * 0.03 + l.group * 2.1));
         put(glow(s.bulbColors[l.c], 16, 0.05), l.x, l.y + 9, 40, 0, 1, 1, on * 0.6);
       }
-      resetTransform();
-      ctx.globalCompositeOperation = 'source-over';
-      for (const l of s.lights) {
-        const on = 0.25 + 0.75 * (0.5 + 0.5 * Math.sin(t * 0.03 + l.group * 2.1));
-        put(s.bulbs[l.c], l.x, l.y + 6, 12, l.tilt, 1, 1, 0.45 + on * 0.55);
-      }
-      ctx.globalCompositeOperation = 'lighter';
       for (const st of s.stars) {
         const a = Math.sin((Math.PI * st.age) / st.life);
         put(glow('rgba(255, 210, 110, 0.9)', 20, 0.02), st.x, st.y, st.size * 2.6, 0, 1, 1, a * 0.5);
-        put(s.star, st.x, st.y, st.size * (0.6 + 0.4 * a), st.age * st.spin, 1, 1, a);
       }
       ctx.globalCompositeOperation = 'source-over';
       resetTransform();
@@ -201,9 +205,17 @@
       ];
     },
     layout(s) {
-      const n = Math.max(4, Math.round(W / 170));
-      s.eggs = Array.from({ length: n }, (_, i) => ({
-        x: ((i + 0.5) / n) * W + rand(-30, 30),
+      // up to 5 eggs resting in the free space just above the bottom bar (like Rust: between the title and the
+      // button), never on the JOUER button, the account or the status line
+      const spots = [];
+      s.eggY = anchors.barTop - 20;
+      for (let x = 40; x < W - 40; x += 72) {
+        const egg = { x: x - 22, y: s.eggY - 22, w: 44, h: 50 };
+        if (![...uiRects, ...excluded].some((r) => overlaps(r, egg))) spots.push(x);
+      }
+      const chosen = spots.length <= 5 ? spots : [0, 1, 2, 3, 4].map((i) => spots[Math.round((i * (spots.length - 1)) / 4)]);
+      s.eggs = chosen.map((x, i) => ({
+        x: x + rand(-8, 8),
         img: s.eggImgs[i % s.eggImgs.length],
         size: rand(26, 32),
         phase: rand(0, TAU),
@@ -241,7 +253,8 @@
       for (const p of s.flakes) put(p.img, p.x, p.y, p.size, p.rot, 1, Math.cos(p.flip), 0.9);
       for (const e of s.eggs) {
         const bob = Math.sin(t * e.speed + e.phase);
-        put(e.img, e.x, H - e.size / 2 - 5 + bob * 2.5, e.size, bob * 0.12);
+        put(glow('rgba(0, 0, 0, 0.5)', 12, 0.4), e.x, s.eggY + e.size / 2 + 1, 30 - bob * 4, 0, 1, 0.22, 0.8); // shadow
+        put(e.img, e.x, s.eggY - (bob + 1) * 3, e.size, bob * 0.12);
       }
       resetTransform();
       ctx.drawImage(s.grass, 0, H - 16, W, 16);
@@ -325,7 +338,8 @@
         if (p.y < -10 || p.x < -20 || p.x > W + 20) Object.assign(p, this.spawn(s));
       }
     },
-    draw(s, t) {
+    draw() {},
+    soft(s, t) {
       const sx = W + 30, sy = -40;
       ctx.globalCompositeOperation = 'lighter';
       put(glow('rgba(255, 190, 90, 0.5)', 200, 0.1), sx, sy, Math.min(W, 900) * 0.9, 0, 1, 1, 0.75 + 0.1 * Math.sin(t * 0.01));
@@ -429,6 +443,11 @@
     return sprite(40, 24, (g) => {
       g.translate(20, 12);
       g.fillStyle = '#140a1e';
+      // a faint moonlit rim (stroked under each fill), so the dark bats read on a dark sky
+      g.strokeStyle = 'rgba(180, 130, 245, 0.8)';
+      g.lineWidth = 1.4;
+      g.lineJoin = 'round';
+      const rimmed = () => { g.stroke(); g.fill(); };
       for (const side of [-1, 1]) {
         g.beginPath();
         g.moveTo(side * 3, -1);
@@ -437,15 +456,15 @@
         g.quadraticCurveTo(side * 12, lift + 1, side * 10, lift + 4);
         g.quadraticCurveTo(side * 7, lift + 1, side * 5, lift + 4);
         g.quadraticCurveTo(side * 4, 2, side * 2, 3);
-        g.fill();
+        rimmed();
       }
       g.beginPath();
       g.ellipse(0, 1, 3.4, 5, 0, 0, TAU);
-      g.fill();
+      rimmed();
       g.beginPath(); // ears
       g.moveTo(-2.6, -2.5); g.lineTo(-2, -6.5); g.lineTo(-0.6, -3.6);
       g.moveTo(2.6, -2.5); g.lineTo(2, -6.5); g.lineTo(0.6, -3.6);
-      g.fill();
+      rimmed();
       g.fillStyle = '#ffb347';
       g.fillRect(-1.6, -1.2, 1, 1);
       g.fillRect(0.6, -1.2, 1, 1);
@@ -510,7 +529,16 @@
       if (!reduce && (s.nextFlash -= f) < 0) { s.flash = 26; s.nextFlash = rand(600, 1300); }
       if (s.flash > 0) s.flash -= f;
     },
-    draw(s, t) {
+    draw(s) {
+      for (const b of s.bats) {
+        const k = Math.sin(b.phase * b.flap);
+        const frame = k > 0.4 ? 0 : k < -0.4 ? 2 : 1;
+        put(glow('rgba(170, 110, 255, 0.5)', 20, 0.1), b.x, b.y + Math.sin(b.phase * b.bob) * 14, b.size * 1.3, 0, 1, 0.6, 0.35);
+        put(s.frames[frame], b.x, b.y + Math.sin(b.phase * b.bob) * 14, b.size, Math.sin(b.phase * b.bob) * 0.15, b.dir, 1, 0.95);
+      }
+      resetTransform();
+    },
+    soft(s, t) {
       // the moon sits in the empty space right of the "Nouvelles" title, with a soft halo
       const mx = anchors.moonX, my = anchors.moonY;
       ctx.globalCompositeOperation = 'lighter';
@@ -526,12 +554,6 @@
         put(glow('rgba(255, 150, 50, 1)', 5, 0.3), p.x, p.y, p.r * 4, 0, 1, 1, a);
       }
       ctx.globalCompositeOperation = 'source-over';
-      for (const b of s.bats) {
-        const k = Math.sin(b.phase * b.flap);
-        const frame = k > 0.4 ? 0 : k < -0.4 ? 2 : 1;
-        put(glow('rgba(170, 110, 255, 0.5)', 20, 0.1), b.x, b.y + Math.sin(b.phase * b.bob) * 14, b.size * 1.3, 0, 1, 0.6, 0.35);
-        put(s.frames[frame], b.x, b.y + Math.sin(b.phase * b.bob) * 14, b.size, Math.sin(b.phase * b.bob) * 0.15, b.dir, 1, 0.95);
-      }
       resetTransform();
       if (s.flash > 0) {
         // two quick pale flashes, like a light flickering
@@ -552,21 +574,33 @@
   }
   // Black where nothing may be drawn, with soft edges: erased from each frame (destination-out), so a particle
   // fades out in front of the logo and the title instead of being cut by a hard box.
-  let mask = null, maskKey = '';
-  function buildMask() {
-    mask = mask || document.createElement('canvas');
-    mask.width = Math.round(W * dpr);
-    mask.height = Math.round(H * dpr);
-    const g = mask.getContext('2d');
+  let mask = null, uiMask = null, maskKey = '';
+  function buildMask(canvas, rects) {
+    canvas = canvas || document.createElement('canvas');
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    const g = canvas.getContext('2d');
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, W, H);
     g.filter = 'blur(6px)';
     g.fillStyle = '#000';
-    for (const r of excluded) {
+    for (const r of rects) {
       g.beginPath();
       g.roundRect(r.x, r.y, r.w, r.h, 10);
       g.fill();
     }
+    return canvas;
+  }
+  const overlaps = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+  // Interactive UI and text the solid shapes must not cover (the canvas sits above the page so winter can frost it).
+  const UI = '.window-buttons, .update-banner, .live-band, .maintenance, .chips, .server-line, .online-players, .install-panel, .news-card, .bottombar .account, .progress-area, .icon-button, .play-group, .play-menu, .offline-notice';
+  function eraseWith(m) {
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.globalAlpha = 1;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(m, 0, 0);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
   function measure() {
     const rects = [];
@@ -574,22 +608,36 @@
     const add = (r) => r && r.width > 0 && rects.push({ x: r.left - pad, y: r.top - pad, w: r.width + pad * 2, h: r.height + pad * 2 });
     for (const el of document.querySelectorAll('.hero-logo, .titlebar .brand img')) add(el.getBoundingClientRect());
     for (const el of document.querySelectorAll('#pack-name, .titlebar .brand > span:first-of-type')) add(textRect(el));
-    const key = rects.map((r) => [r.x, r.y, r.w, r.h].map(Math.round).join(',')).join('|') + `|${W}x${H}x${dpr}`;
+    const ui = [];
+    const heading = document.querySelector('.news h2');
+    for (const el of [...document.querySelectorAll(UI), ...(heading ? [heading] : [])]) {
+      const r = el === heading ? textRect(el) : el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) ui.push({ x: r.left - 6, y: r.top - 6, w: r.width + 12, h: r.height + 12 });
+    }
+    const keyOf = (list) => list.map((r) => [r.x, r.y, r.w, r.h].map(Math.round).join(',')).join('|');
+    const key = `${keyOf(rects)}#${keyOf(ui)}|${W}x${H}x${dpr}`;
+    let changed = false;
     if (key !== maskKey) {
+      changed = maskKey !== '';
       maskKey = key;
       excluded = rects;
-      buildMask();
+      uiRects = ui;
+      mask = buildMask(mask, excluded);
+      uiMask = buildMask(uiMask, uiRects);
     }
     const brand = document.querySelector('.titlebar .brand')?.getBoundingClientRect();
+    const controls = document.querySelector('.titlebar .window-buttons')?.getBoundingClientRect();
     const news = document.querySelector('#news-section h2')?.getBoundingClientRect();
     const newsVisible = news && news.width > 0;
     const old = anchors.brandRight;
     anchors = {
       brandRight: brand ? Math.min(W * 0.6, brand.right) : 220,
+      controlsLeft: controls && controls.width > 0 ? controls.left : W - 140,
+      barTop: Math.min(H - 30, document.querySelector('.bottombar')?.getBoundingClientRect().top || H - 90),
       moonX: newsVisible ? Math.min(W - 50, document.querySelector('#news-section').getBoundingClientRect().right - 70) : W - 110,
       moonY: newsVisible ? news.top + news.height / 2 - 4 : 90,
     };
-    if (scene && old !== undefined && Math.abs(old - anchors.brandRight) > 2) SEASONS[theme].layout?.(scene);
+    if (scene && (changed || (old !== undefined && Math.abs(old - anchors.brandRight) > 2))) SEASONS[theme].layout?.(scene);
   }
   function resize() {
     dpr = window.devicePixelRatio || 1;
@@ -627,15 +675,11 @@
     def.step(scene, f, t);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
-    def.draw(scene, t);
+    def.draw(scene, t); // solid shapes, then erased over buttons, cards and text
+    if (uiRects.length) eraseWith(uiMask);
+    def.soft?.(scene, t); // glows, light and fog may pass over the UI
     // never over the logo or the title
-    if (excluded.length) {
-      ctx.globalCompositeOperation = 'destination-out';
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.drawImage(mask, 0, 0);
-      ctx.globalCompositeOperation = 'source-over';
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    }
+    if (excluded.length) eraseWith(mask);
     perf.frames += 1;
     perf.ms += performance.now() - started;
   }

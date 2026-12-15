@@ -62,7 +62,9 @@ release** `[dev_update] [2.0.0] ...` once everything works and the owner says go
   physics, seasonal.rs for Noël/Pâques/Printemps/Été/Automne/Halloween), « Thème spécial » picker in Moi. Paused in
   game; reduced motion from the OS (Windows animations off, GNOME enable-animations false) or
   `ATM_REDUCED_MOTION=1`. Dev-only: `ATM_THEME=<key>|none` forces a theme, `ATM_THEME_PERF=1` prints layer cost
-  (typical 0.04-0.15 ms/frame).
+  (typical 0.04-0.15 ms/frame). Released launchers (Electron 1.5.1, Rust 2.0.0-dev) ignore `pack.themes` until
+  the next launcher release; the admin card says so. In Electron the overlay sits above the page, so solid shapes
+  are erased over buttons, cards and banners (`UI` selector list in seasons.js); keep it updated with new UI.
 - The Rust -> Electron fallback is wired on both sides. Release jobs now build `ATM-Electron-Setup.exe` and
   `ATM-Electron.AppImage` with SHA-256 files; verify those workflow builds in CI before a dev release.
 - Latest pushed commit: `87f1dcd` on `rust-launcher`. Recent validation: Linux and Windows GNU `cargo check` pass;

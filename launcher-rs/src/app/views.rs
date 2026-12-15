@@ -154,7 +154,8 @@ impl LauncherApp {
         let left = body.left() + 40.0;
         let bottom = body.bottom() - 38.0;
         let pack = self.state.manifest.clone();
-        let kicker = pack.as_ref().map(|p| match p.subtitle.as_deref().filter(|s| !s.is_empty()) { Some(sub) => format!("{} · {sub}", p.season_name()), None => format!("{} · Hiver", p.season_name()) }).unwrap_or_else(|| "Saison 3 · Hiver".into());
+        // no hard-coded season word: "Hiver" would be wrong under another special theme (Electron shows the season only)
+        let kicker = pack.as_ref().map(|p| match p.subtitle.as_deref().filter(|s| !s.is_empty()) { Some(sub) => format!("{} · {sub}", p.season_name()), None => p.season_name().to_string() }).unwrap_or_else(|| "Saison 3".into());
         let title = pack.as_ref().and_then(|p| p.name.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| "All the Mod".into());
         let status_y = bottom - 10.0;
         let title_size = painter.layout_no_wrap(title.clone(), font(54.0, Weight::Black), Color32::WHITE).size();
@@ -669,9 +670,12 @@ impl LauncherApp {
             let winter = self.settings.get("winter").cloned().unwrap_or_default();
             ui.add_space(4.0);
             let mut amount = winter.get("amount").and_then(serde_json::Value::as_u64).unwrap_or(1).min(2) as u32;
-            ui.horizontal(|ui| {
-                ui.label(if matches!(active, themes::Theme::Winter | themes::Theme::Christmas) { "Quantité de neige" } else { "Quantité d'effets" });
-                for (value, label) in [(0, "Légère"), (1, "Normale"), (2, "Tempête")] {
+            // same words as Electron: "Tempête" only fits the snowy themes
+            let snowy = matches!(active, themes::Theme::Winter | themes::Theme::Christmas);
+            // label centred on the row of buttons (a plain horizontal puts it at the top)
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 30.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.label(if snowy { "Quantité de neige" } else { "Quantité d'effets" });
+                for (value, label) in [(0, "Légère"), (1, "Normale"), (2, if snowy { "Tempête" } else { "Beaucoup" })] {
                     if ui.selectable_label(amount == value, label).clicked() { amount = value; save_winter_setting(&mut self.settings, "amount", serde_json::json!(amount)); }
                 }
             });

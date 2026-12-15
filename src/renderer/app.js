@@ -825,7 +825,8 @@ $('photo-file').onchange = async (event) => {
 // The admin website turns themes on (pack.themes); the player picks Automatique, one of them or Aucun.
 
 const AURORE = { name: 'Aurore', accent: '#4fe3c1', accent2: '#9b8cff' }; // unlocked with 5 gold flakes
-const SNOW_AMOUNTS = ['Faible', 'Normale', 'Beaucoup'];
+// same words as the Rust launcher: « Tempête » only for the snowy themes
+const amountLabels = (snowy) => ['Légère', 'Normale', snowy ? 'Tempête' : 'Beaucoup'];
 const { LABELS: THEME_LABELS } = window.themesCore;
 
 function winterSettings() {
@@ -883,9 +884,11 @@ function renderSpecialTheme() {
   $('winter-effects').hidden = active !== 'winter';
   document.querySelectorAll('#winter-effects [data-effect]').forEach((box) => (box.checked = w.effects[box.dataset.effect]));
   $('theme-amount').hidden = !active;
-  $('snow-amount-title').textContent = active === 'winter' || active === 'christmas' ? 'Quantité de neige' : "Quantité d'effets";
+  const snowy = active === 'winter' || active === 'christmas';
+  $('snow-amount-title').textContent = snowy ? 'Quantité de neige' : "Quantité d'effets";
   $('snow-amount').value = String(w.amount);
-  $('snow-amount-label').textContent = SNOW_AMOUNTS[w.amount] || SNOW_AMOUNTS[1];
+  const labels = amountLabels(snowy);
+  $('snow-amount-label').textContent = labels[w.amount] || labels[1];
 }
 
 document.querySelectorAll('#winter-effects [data-effect]').forEach((box) => {

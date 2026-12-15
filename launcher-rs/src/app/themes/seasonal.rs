@@ -295,7 +295,9 @@ impl Field {
     fn summer(&mut self, mesh: &mut Mesh, rect: Rect, dt: f32, still: bool, exclude: &[Rect]) {
         let t = self.time;
         band(mesh, Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + rect.height() * 0.45)), Color32::from_rgba_unmultiplied(255, 165, 80, 36), Color32::TRANSPARENT);
-        let sun = pos2(rect.right() - 70.0, rect.top() + 30.0);
+        // Just outside the top-right corner (like Electron): only the glow and the rays show, never a disc behind
+        // the photo credit pill.
+        let sun = pos2(rect.right() + 10.0, rect.top() - 10.0);
         // Slow light rays toward the bottom left.
         let length = rect.width().max(rect.height()) * 1.25;
         for i in 0..7 {
@@ -315,8 +317,7 @@ impl Field {
             for (a, b, c) in [(0, 1, 4), (0, 4, 3), (1, 2, 5), (1, 5, 4)] { mesh.add_triangle(base + a, base + b, base + c); }
         }
         glow(mesh, sun, 300.0, Color32::from_rgba_unmultiplied(255, 190, 100, 70));
-        glow(mesh, sun, 110.0, Color32::from_rgba_unmultiplied(255, 234, 180, 150));
-        polygon(mesh, sun, &shapes().round, 26.0, 26.0, 0.0, Color32::from_rgba_unmultiplied(255, 246, 216, 235));
+        glow(mesh, sun, 130.0, Color32::from_rgba_unmultiplied(255, 234, 180, 150));
         for i in 0..self.parts.len() {
             let mut p = self.parts[i];
             p.x += (p.vx + (t * p.spin * 2.0 + p.phase).sin() * 10.0) * dt;
@@ -412,6 +413,8 @@ impl Field {
                 let y = p.y + (t * 1.1 + p.phase).sin() * 14.0;
                 if !hidden(exclude, p.x, y) {
                     let flap = if still { 0.3 } else { (t * p.spin + p.phase).sin() };
+                    // A faint moonlit rim behind the dark silhouette, so bats read on a dark sky or photo.
+                    bat(mesh, pos2(p.x, y - 0.6), p.size * 1.1, flap, Color32::from_rgba_unmultiplied(170, 120, 235, 120));
                     bat(mesh, pos2(p.x, y), p.size, flap, p.color);
                 }
             }

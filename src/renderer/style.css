@@ -1465,8 +1465,9 @@ dialog.gold-unlocked[open] {
   flex-wrap: wrap;
 }
 
+/* sized to their label: a stretched last button (« Aucun ») looked like a separate action */
 .choice.wrap button {
-  flex: 1 0 auto;
+  flex: 0 1 auto;
 }
 
 body.theme-christmas {

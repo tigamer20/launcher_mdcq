@@ -578,17 +578,23 @@ function buildThemeList() {
     ...THEMES.map((theme) => {
       const id = `theme-${theme.key}`;
       const input = el('input', { type: 'checkbox', id, role: 'switch' });
+      // name = the title only (the description is read once, as the description)
+      input.setAttribute('aria-labelledby', `${id}-name`);
       input.setAttribute('aria-describedby', `${id}-desc`);
       input.dataset.theme = theme.key;
+      // While a save runs the switch stays enabled (disabling it would drop the keyboard focus); clicks are ignored.
+      input.onclick = (event) => {
+        if (input.closest('.theme-item').classList.contains('is-saving')) event.preventDefault();
+      };
       input.onchange = () => saveTheme(theme, input);
       return el('li', { className: 'theme-item', dataset: { theme: theme.key } }, [
         el('span', { className: 'theme-emoji', textContent: theme.emoji }),
         el('label', { className: 'theme-text', htmlFor: id }, [
-          el('strong', { textContent: theme.label }),
+          el('strong', { id: `${id}-name`, textContent: theme.label }),
           el('span', { className: 'theme-desc', id: `${id}-desc`, textContent: theme.description }),
         ]),
         el('span', { className: 'theme-spinner' }),
-        el('label', { className: 'switch' }, [input, el('span')]),
+        el('span', { className: 'switch' }, [input, el('span')]),
       ]);
     }),
   );
@@ -609,7 +615,7 @@ function renderThemes() {
   const badge = $('themes-active');
   badge.className = `badge ${shown ? 'on' : 'off'}`;
   badge.textContent = shown
-    ? `${count > 1 ? `${count} activés · par défaut : ` : 'Activé : '}${THEMES.find((t) => t.key === shown).label}`
+    ? `${count > 1 ? `${count} activés · affiché : ` : 'Activé : '}${THEMES.find((t) => t.key === shown).label}`
     : 'Aucun thème';
 }
 
@@ -618,7 +624,6 @@ function saveTheme(theme, input) {
   const item = input.closest('.theme-item');
   item.classList.add('is-saving');
   item.classList.toggle('on', enabled);
-  input.disabled = true;
   input.setAttribute('aria-busy', 'true');
   themeQueue = themeQueue.then(async () => {
     try {
@@ -627,13 +632,13 @@ function saveTheme(theme, input) {
       toast(`Thème ${theme.label} ${enabled ? 'activé' : 'désactivé'}`);
     } catch (err) {
       input.checked = !enabled;
-      const reason = err.status ? err.message : 'pas de connexion avec le site, réessaie dans un instant';
+      const reason = err.status ? err.message : 'impossible de joindre le serveur, réessaie dans un instant';
+      // the details stay in the card's callout; the toast only says it failed
       $('themes-error').textContent = `Le thème ${theme.label} n'a pas pu être ${enabled ? 'activé' : 'désactivé'} : ${reason}.`.replace(/\.\.$/, '.');
       $('themes-error').hidden = false;
-      toast(`Thème ${theme.label} : ${reason}`, true);
+      toast(`Thème ${theme.label} : échec de l'enregistrement`, true);
     } finally {
       item.classList.remove('is-saving');
-      input.disabled = false;
       input.removeAttribute('aria-busy');
       renderThemes();
     }
