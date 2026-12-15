@@ -207,6 +207,27 @@
               </div>
             </div>
           </div>
+
+          <!-- Special themes of the launchers (PUT /api/themes, saved at once) -->
+          <section class="card themes-card" id="themes-card" aria-labelledby="themes-title">
+            <div class="themes-head">
+              <div>
+                <h2 id="themes-title">Thèmes spéciaux</h2>
+                <p class="muted">Effets saisonniers affichés par-dessus le launcher. Chaque interrupteur s'enregistre tout de suite.</p>
+              </div>
+              <span class="badge" id="themes-active" aria-live="polite"></span>
+            </div>
+            <p class="callout bad" id="themes-error" role="alert" hidden></p>
+            <ul class="theme-list" id="theme-list" aria-describedby="themes-note"></ul>
+            <p class="hint themes-note" id="themes-note">
+              <svg class="ic"><use href="#i-info" /></svg>
+              <span>
+                Les launchers l'appliquent à leur prochaine actualisation, sans redémarrer. Si plusieurs thèmes sont
+                activés, le launcher en montre un seul selon la priorité Halloween &gt; Noël &gt; Pâques &gt; Hiver &gt;
+                Automne &gt; Été &gt; Printemps, sauf si le joueur en choisit un dans ses Paramètres.
+              </span>
+            </p>
+          </section>
         </section>
 
         <!-- Launcher: anonymous telemetry of the Electron and Rust launchers (GET /api/launcher/stats) -->

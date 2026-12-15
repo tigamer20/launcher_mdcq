@@ -19,6 +19,7 @@ const http = require('http');
 const crypto = require('crypto');
 const { pipeline } = require('stream/promises');
 const { buildManifest } = require('../tools/build-manifest');
+const themes = require('./themes');
 const { pingServer } = require('../src/main/status');
 const { signHeaders, verify: verifySignature, sha256 } = require('../paper-agent/signing');
 const github = require('./github');
@@ -150,7 +151,7 @@ const hashKey = (key) => crypto.createHash('sha256').update(String(key)).digest(
 // pack.json as the admin pages see it: no hash, just whether a beta key exists.
 function publicPack(pack) {
   const { betaKeyHash, betaKey, ...rest } = pack;
-  return { ...rest, betaKeySet: Boolean(betaKeyHash || betaKey) };
+  return { ...rest, themes: themes.sanitize(pack.themes), betaKeySet: Boolean(betaKeyHash || betaKey) };
 }
 
 // 1.0.4 -> 1.0.5 (used when files change, so players see a new modpack version)
@@ -293,6 +294,7 @@ const PERMISSION_RULES = [
   [/^\/api\/maintenance$/, 'maintenance'],
   [/^\/api\/live$/, 'live'],
   [/^\/api\/gallery(\/|$)/, 'gallery'],
+  [/^\/api\/themes$/, 'themes'],
   [/^\/api\/files$/, 'files'],
   [/^\/api\/players(\/|$)/, 'players'],
   [/^\/api\/stats(\/|$)/, 'players'],
@@ -608,6 +610,16 @@ const api = {
       });
     }
     return { pack: publicPack(pack), warning };
+  },
+
+  // Special themes of the launchers (themes.js): saved at once, the launchers see them at their next pack refresh.
+  // Body: { key, enabled } or { themes: { key: bool, ... } }.
+  'PUT /api/themes': async (req) => {
+    const body = await readJson(req);
+    const pack = readPack();
+    pack.themes = themes.applyChange(pack.themes, body);
+    await savePack(pack);
+    return { pack: publicPack(pack), themes: pack.themes };
   },
 
   // Photos of the launcher's background carousel (admin-panel/gallery.js)

@@ -266,6 +266,7 @@ function applyPermissions() {
   });
   $('maintenance-card').hidden = !can('maintenance');
   $('live-card').hidden = !can('live');
+  $('themes-card').hidden = !can('themes');
   const active = document.querySelector('.nav.active');
   if (active?.hidden) document.querySelector('.nav[data-tab="dashboard"]').click();
 }
@@ -335,6 +336,7 @@ function renderDashboard() {
   }
   $('live-by').placeholder = me.name; // empty: the account that turns it on
   $('live-card').classList.toggle('on', Boolean(pack.live?.enabled));
+  if (can('themes')) renderThemes();
 }
 
 function renderServerForm() {
@@ -554,6 +556,89 @@ $('btn-live').onclick = (event) =>
       toast(err.message, true);
     }
   });
+
+// ---------- Special themes (seasonal effects of the launchers, see admin-panel/themes.js) ----------
+
+// Same order and defaults as the server; priority = the theme a launcher shows when several are on.
+const THEMES = [
+  { key: 'winter', label: 'Hiver', emoji: '❄️', description: 'Aurores, neige qui s\'accumule, givre et bouton JOUER glacé.', default: true },
+  { key: 'christmas', label: 'Noël', emoji: '🎄', description: 'Neige douce, guirlande lumineuse en haut et étoiles dorées.', default: false },
+  { key: 'easter', label: 'Pâques', emoji: '🐣', description: 'Couleurs pastel, confettis qui flottent et petits œufs décorés.', default: false },
+  { key: 'spring', label: 'Printemps', emoji: '🌸', description: 'Pétales de cerisier qui tombent en tournoyant.', default: false },
+  { key: 'summer', label: 'Été', emoji: '☀️', description: 'Soleil chaud, rayons de lumière et lucioles.', default: false },
+  { key: 'fall', label: 'Automne', emoji: '🍁', description: 'Feuilles d\'érable emportées par le vent.', default: false },
+  { key: 'halloween', label: 'Halloween', emoji: '🎃', description: 'Chauves-souris, brume violette et orange, lueur de la lune.', default: false },
+];
+const THEME_PRIORITY = ['halloween', 'christmas', 'easter', 'winter', 'fall', 'summer', 'spring'];
+const themeState = () => Object.fromEntries(THEMES.map((t) => [t.key, typeof pack.themes?.[t.key] === 'boolean' ? pack.themes[t.key] : t.default]));
+let themeQueue = Promise.resolve(); // one save at a time, so answers can't arrive out of order
+
+function buildThemeList() {
+  $('theme-list').replaceChildren(
+    ...THEMES.map((theme) => {
+      const id = `theme-${theme.key}`;
+      const input = el('input', { type: 'checkbox', id, role: 'switch' });
+      input.setAttribute('aria-describedby', `${id}-desc`);
+      input.dataset.theme = theme.key;
+      input.onchange = () => saveTheme(theme, input);
+      return el('li', { className: 'theme-item', dataset: { theme: theme.key } }, [
+        el('span', { className: 'theme-emoji', textContent: theme.emoji }),
+        el('label', { className: 'theme-text', htmlFor: id }, [
+          el('strong', { textContent: theme.label }),
+          el('span', { className: 'theme-desc', id: `${id}-desc`, textContent: theme.description }),
+        ]),
+        el('span', { className: 'theme-spinner' }),
+        el('label', { className: 'switch' }, [input, el('span')]),
+      ]);
+    }),
+  );
+  $('theme-list').querySelectorAll('.theme-emoji, .theme-spinner, .switch > span').forEach((node) => node.setAttribute('aria-hidden', 'true'));
+}
+
+function renderThemes() {
+  if (!$('theme-list').children.length) buildThemeList();
+  const state = themeState();
+  for (const input of $('theme-list').querySelectorAll('input[data-theme]')) {
+    const item = input.closest('.theme-item');
+    if (item.classList.contains('is-saving')) continue; // the switch already shows what is being saved
+    input.checked = state[input.dataset.theme];
+    item.classList.toggle('on', input.checked);
+  }
+  const shown = THEME_PRIORITY.find((key) => state[key]);
+  const count = THEMES.filter((t) => state[t.key]).length;
+  const badge = $('themes-active');
+  badge.className = `badge ${shown ? 'on' : 'off'}`;
+  badge.textContent = shown
+    ? `${count > 1 ? `${count} activés · par défaut : ` : 'Activé : '}${THEMES.find((t) => t.key === shown).label}`
+    : 'Aucun thème';
+}
+
+function saveTheme(theme, input) {
+  const enabled = input.checked;
+  const item = input.closest('.theme-item');
+  item.classList.add('is-saving');
+  item.classList.toggle('on', enabled);
+  input.disabled = true;
+  input.setAttribute('aria-busy', 'true');
+  themeQueue = themeQueue.then(async () => {
+    try {
+      ({ pack } = await api('PUT', '/api/themes', { key: theme.key, enabled }));
+      $('themes-error').hidden = true;
+      toast(`Thème ${theme.label} ${enabled ? 'activé' : 'désactivé'}`);
+    } catch (err) {
+      input.checked = !enabled;
+      const reason = err.status ? err.message : 'pas de connexion avec le site, réessaie dans un instant';
+      $('themes-error').textContent = `Le thème ${theme.label} n'a pas pu être ${enabled ? 'activé' : 'désactivé'} : ${reason}.`.replace(/\.\.$/, '.');
+      $('themes-error').hidden = false;
+      toast(`Thème ${theme.label} : ${reason}`, true);
+    } finally {
+      item.classList.remove('is-saving');
+      input.disabled = false;
+      input.removeAttribute('aria-busy');
+      renderThemes();
+    }
+  });
+}
 
 $('server-form').onsubmit = async (event) => {
   event.preventDefault();
