@@ -1,4 +1,11 @@
-# Publishes a new launcher version on the Releases page: ATM-Setup.exe (Windows) and ATM-Launcher.AppImage (Linux).
+# Publishes a new launcher version on the Releases page.
+# From 2.0.0 the launcher is a single Rust program (launcher-rs/). Each release contains:
+#   atm-launcher-windows.exe, atm-launcher-linux (+ .sha256)  the Rust launcher (also what bridge.js downloads)
+#   ATM-Setup.exe, ATM-Launcher.AppImage (+ .sha256)          the same two binaries under the download-page names:
+#                                                            the Rust exe is its own installer, and an ELF binary
+#                                                            runs fine under the .AppImage name (it is not an AppImage)
+#   app-update.json + files named by their SHA-256           file update for installed Electron launchers: it
+#                                                            brings src/main/bridge.js, which switches them to Rust
 # Installed launchers find it at startup, download it and update themselves.
 #
 # How to trigger it: push to main with a commit message like
@@ -8,8 +15,8 @@
 # The admin website's "Fusionner" button creates exactly these merge commits.
 # Or run it by hand: Actions tab > "Release launcher" > Run workflow.
 #
-# Steps: "version" reads the version once, "windows" and "linux" build at the same time, "publish" creates the
-# release with every file (so a release never exists with only one of the two).
+# Steps: "version" reads the version once, "electron-update", "rust-windows" and "rust-linux" build at the same
+# time, "publish" creates the release with every file (so a release never exists with only part of them).
 name: Release launcher
 
 on:
@@ -72,7 +79,9 @@ jobs:
           name: notes
           path: ${{ runner.temp }}/release-notes.md
 
-  windows:
+  # File update for installed Electron launchers (no installer any more: the Rust launcher replaces it).
+  # Stays on Windows so the files keep the line endings (and hashes) of the previous releases.
+  electron-update:
     needs: version
     runs-on: windows-latest
     steps:
@@ -81,9 +90,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-
-      - run: npm ci
 
       - name: Configure the launcher
         run: node tools/ci-config.js
@@ -93,61 +99,179 @@ jobs:
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
           RELEASE_NAME: ${{ needs.version.outputs.name }}
 
-      - name: Build installer
-        run: npx electron-builder --win --x64 --publish never
+      - name: Bridge tests (Electron -> Rust migration)
+        run: node tools/test-bridge.js
 
       - name: Files for file-by-file updates (installed launchers only download what changed)
         run: node tools/build-app-update.js
 
-      - name: Checksum (launchers verify the download with it)
-        shell: bash
-        run: |
-          node -e "const c=require('crypto'),f=require('fs');f.writeFileSync('dist/ATM-Setup.exe.sha256',c.createHash('sha256').update(f.readFileSync('dist/ATM-Setup.exe')).digest('hex')+'  ATM-Setup.exe\n')"
-
       - uses: actions/upload-artifact@v4
         with:
-          name: windows
-          path: |
-            dist/ATM-Setup.exe
-            dist/ATM-Setup.exe.sha256
-            dist/app-update/*
+          name: electron-update
+          path: dist/app-update/*
 
-  linux:
+  rust-windows:
     needs: version
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+      # launcher-rs/ comes with the rust-launcher branch. Before 2.0.0 a release without it is still published
+      # (Electron file update only; bridge.js never migrates below 2.0.0). From 2.0.0 it is required.
+      - name: Is there a Rust launcher to build?
+        id: check
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          if [ -f launcher-rs/Cargo.toml ]; then echo "build=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "${RELEASE_VERSION%%.*}" -ge 2 ]; then
+            echo "::error::launcher-rs/ is missing: version $RELEASE_VERSION needs the Rust launcher (merge rust-launcher first)"
+            exit 1
+          fi
+          echo "::warning::launcher-rs/ is missing: release $RELEASE_VERSION is published without the Rust launcher"
+          echo "build=false" >> "$GITHUB_OUTPUT"
+
+      - if: steps.check.outputs.build == 'true'
+        uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
-      - run: npm ci
+      - if: steps.check.outputs.build == 'true'
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Configure the launcher
-        run: node tools/ci-config.js
+      - if: steps.check.outputs.build == 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: launcher-rs
+
+      # The Rust launcher builds launcher.config.json (repo root) in with include_str!, and its version comes
+      # from Cargo.toml (CARGO_PKG_VERSION, "-dev" kept for betas).
+      - if: steps.check.outputs.build == 'true'
+        name: Configure the launcher
+        run: |
+          node tools/ci-config.js
+          node tools/rust-version.js launcher-rs/Cargo.toml
         env:
           SERVER_URL: ${{ vars.SERVER_URL }}
           AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
           RELEASE_NAME: ${{ needs.version.outputs.name }}
 
-      - name: Build AppImage
-        run: npx electron-builder --linux AppImage --x64 --publish never
+      # Static MSVC runtime: the exe must run without vcruntime140.dll (not shipped by the Electron install, missing
+      # on some clean Windows). bridge.js also runs "--version" before the swap, so a binary that can't start is
+      # never put in place.
+      - if: steps.check.outputs.build == 'true'
+        name: Build
+        run: cargo build --release --manifest-path launcher-rs/Cargo.toml
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
 
-      - name: Checksum
-        run: (cd dist && sha256sum ATM-Launcher.AppImage > ATM-Launcher.AppImage.sha256)
+      - if: steps.check.outputs.build == 'true'
+        name: Check that the exe does not need the VC++ runtime
+        run: node tools/pe-imports.js launcher-rs/target/release/atm-launcher.exe --forbid "^(vcruntime|msvcp)[0-9]+|^api-ms-win-crt-"
 
-      - uses: actions/upload-artifact@v4
+      - if: steps.check.outputs.build == 'true'
+        name: Release files and checksums
+        shell: bash
+        run: |
+          mkdir -p dist-rs
+          cp launcher-rs/target/release/atm-launcher.exe dist-rs/atm-launcher-windows.exe
+          cp launcher-rs/target/release/atm-launcher.exe dist-rs/ATM-Setup.exe
+          cd dist-rs
+          for f in atm-launcher-windows.exe ATM-Setup.exe; do sha256sum "$f" | sed 's/ \*/  /' > "$f.sha256"; done
+          cat *.sha256
+
+      - if: steps.check.outputs.build == 'true'
+        uses: actions/upload-artifact@v4
         with:
-          name: linux
-          path: |
-            dist/ATM-Launcher.AppImage
-            dist/ATM-Launcher.AppImage.sha256
+          name: rust-windows
+          path: dist-rs/*
+
+  rust-linux:
+    needs: version
+    # The oldest supported runner (glibc 2.35): players on an older glibc can't run the binary, which bridge.js's
+    # "--version" probe detects before the swap (they stay on the Electron launcher).
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # launcher-rs/ comes with the rust-launcher branch. Before 2.0.0 a release without it is still published
+      # (Electron file update only; bridge.js never migrates below 2.0.0). From 2.0.0 it is required.
+      - name: Is there a Rust launcher to build?
+        id: check
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          if [ -f launcher-rs/Cargo.toml ]; then echo "build=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "${RELEASE_VERSION%%.*}" -ge 2 ]; then
+            echo "::error::launcher-rs/ is missing: version $RELEASE_VERSION needs the Rust launcher (merge rust-launcher first)"
+            exit 1
+          fi
+          echo "::warning::launcher-rs/ is missing: release $RELEASE_VERSION is published without the Rust launcher"
+          echo "build=false" >> "$GITHUB_OUTPUT"
+
+      - if: steps.check.outputs.build == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - if: steps.check.outputs.build == 'true'
+        name: System libraries for the window (X11, Wayland, OpenGL)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+
+      - if: steps.check.outputs.build == 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - if: steps.check.outputs.build == 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: launcher-rs
+
+      - if: steps.check.outputs.build == 'true'
+        name: Configure the launcher
+        run: |
+          node tools/ci-config.js
+          node tools/rust-version.js launcher-rs/Cargo.toml
+        env:
+          SERVER_URL: ${{ vars.SERVER_URL }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          RELEASE_NAME: ${{ needs.version.outputs.name }}
+
+      - if: steps.check.outputs.build == 'true'
+        name: Build
+        run: cargo build --release --manifest-path launcher-rs/Cargo.toml
+
+      # Players whose glibc is older than this can't run the binary: bridge.js's "--version" probe catches it and
+      # keeps them on the Electron launcher (retried once a day). Printed here so the floor is known per release.
+      - if: steps.check.outputs.build == 'true'
+        name: Minimum glibc needed
+        run: objdump -T launcher-rs/target/release/atm-launcher | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
+
+      # ATM-Launcher.AppImage is the same ELF binary under the name the download page and old links use
+      # (it runs fine with that name; it is not a real AppImage). Installed Electron AppImages are replaced by bridge.js.
+      - if: steps.check.outputs.build == 'true'
+        name: Release files and checksums
+        run: |
+          mkdir -p dist-rs
+          install -m 755 launcher-rs/target/release/atm-launcher dist-rs/atm-launcher-linux
+          install -m 755 launcher-rs/target/release/atm-launcher dist-rs/ATM-Launcher.AppImage
+          cd dist-rs
+          for f in atm-launcher-linux ATM-Launcher.AppImage; do sha256sum "$f" > "$f.sha256"; done
+          cat *.sha256
+
+      - if: steps.check.outputs.build == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-linux
+          path: dist-rs/*
 
   publish:
-    needs: [version, windows, linux]
+    needs: [version, electron-update, rust-windows, rust-linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -166,8 +290,15 @@ jobs:
           # Dev versions are pre-releases: launchers only install the latest official release.
           EXTRA=()
           if [ "$PRERELEASE" = "true" ]; then EXTRA=(--prerelease --latest=false); fi
-          gh release create "$TAG" out/windows/ATM-Setup.exe out/windows/ATM-Setup.exe.sha256 out/windows/app-update/* \
-            out/linux/ATM-Launcher.AppImage out/linux/ATM-Launcher.AppImage.sha256 \
+          # The Rust files are absent only for a pre-2.0.0 release built without launcher-rs/ (see rust-* jobs).
+          RUST=()
+          for f in atm-launcher-windows.exe ATM-Setup.exe; do
+            if [ -f "out/rust-windows/$f" ]; then RUST+=("out/rust-windows/$f" "out/rust-windows/$f.sha256"); fi
+          done
+          for f in atm-launcher-linux ATM-Launcher.AppImage; do
+            if [ -f "out/rust-linux/$f" ]; then RUST+=("out/rust-linux/$f" "out/rust-linux/$f.sha256"); fi
+          done
+          gh release create "$TAG" out/electron-update/* "${RUST[@]}" \
             --target "$GITHUB_SHA" \
             --title "$TITLE" \
             --notes-file out/notes/release-notes.md \

@@ -103,6 +103,8 @@ async function fileUpdate(release, manifest, onProgress) {
 }
 
 // Rare case (new Electron runtime): download the full installer and run it silently.
+// From 2.0.0, ATM-Setup.exe is the Rust launcher itself (its own installer): it receives these same NSIS-style
+// arguments (/S, --updated, --force-run) and must install itself in place of this Electron launcher.
 async function installerUpdate(release, onProgress, { fresh = false } = {}) {
   const asset = (name) => release.assets.find((a) => a.name === name);
   const installer = asset(INSTALLER);
@@ -166,4 +168,5 @@ function labelOf(release) {
   return / - /.test(title) ? title : `v${versionOf(release)}`;
 }
 
-module.exports = { checkForUpdates, installUpdate, confirmCurrentVersion, isNewer, versionOf, labelOf };
+// github and GITHUB_API are also used by bridge.js (download of the Rust launcher).
+module.exports = { checkForUpdates, installUpdate, confirmCurrentVersion, isNewer, versionOf, labelOf, github, GITHUB_API };

@@ -72,6 +72,23 @@ window.updater.onState((state) => {
     default:
       break;
   }
+  // Switching to the Rust launcher (src/main/bridge.js): same window, its own texts.
+  if (state.migration) {
+    const texts = {
+      preparing: 'Recherche du nouveau launcher...',
+      downloading: 'Téléchargement du nouveau launcher',
+      installing: 'Transfert du compte et installation...',
+      restarting: 'Démarrage du nouveau launcher...',
+    };
+    if (state.phase === 'error') {
+      $('title').textContent = 'Passage au nouveau launcher impossible';
+      $('subtitle').textContent = `${state.message} Le launcher actuel démarre normalement.`;
+    } else if (texts[state.phase]) {
+      $('title').textContent = 'Passage au nouveau launcher...';
+      $('subtitle').textContent = texts[state.phase];
+      $('files').textContent = '';
+    }
+  }
 });
 
 $('btn-beta').onclick = () => window.updater.choose('beta');

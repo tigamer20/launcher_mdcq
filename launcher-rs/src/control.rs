@@ -109,10 +109,16 @@ pub fn track(child: Child) -> Arc<Mutex<Child>> {
 /// Waits for a tracked program without holding its lock, so cancel() can kill it meanwhile.
 pub fn wait(child: &Arc<Mutex<Child>>) -> std::io::Result<std::process::ExitStatus> {
     loop {
-        if let Some(status) = child.lock().unwrap_or_else(|e| e.into_inner()).try_wait()? {
+        // The child's lock must be released before INNER is taken: cancel() takes INNER, then each child's lock.
+        let finished = child.lock().unwrap_or_else(|e| e.into_inner()).try_wait()?;
+        if let Some(status) = finished {
             lock().children.retain(|c| !Arc::ptr_eq(c, child));
             return Ok(status);
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
 }
+
+/// Tests that use the global pause/cancel state hold this so they don't see each other's cancel.
+#[cfg(test)]
+pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
