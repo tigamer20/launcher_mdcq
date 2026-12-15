@@ -1,4 +1,5 @@
 // Electron main process: creates the window and connects the UI to the launcher logic.
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -52,15 +53,15 @@ function loadSettings() {
   // All the Mods 10 needs a lot of memory: 8 Go when the PC has 16 Go or more, 6 Go otherwise.
   const ramMb = os.totalmem() >= 15 * 1024 ** 3 ? 8192 : 6144;
   const defaults = { ramMb, hideOnLaunch: false, discordStatus: true, maximized: false, devTab: false, beta: { enabled: false, key: '' }, declinedBeta: null, liveSeen: null, background: 'carousel', backgroundChosen: false,
-    // Thème spécial Hiver: its effects can each be turned off in Paramètres
+    // Hiver: only the gold flake counter is still used (5 unlock the Aurore palette)
     winter: { style: 'winter', effects: { snow: true, physics: true, pile: true, wind: true, aurora: true, frost: true, gold: true }, amount: 1, gold: 0 },
-    // Thème spécial: 'auto' (the one the admin turned on), 'none' or a theme key (see renderer/themes-core.js)
-    specialTheme: 'auto' };
+    // Paramètres > Effets visuels: the special theme chosen on the admin website, or the base look (renderer/themes-core.js)
+    themeEffects: true };
   try {
     const raw = JSON.parse(fs.readFileSync(settingsFile(), 'utf8'));
     const saved = { ...defaults, ...raw };
-    // Before special themes there was only "Style spécial hiver": a player who chose "Style de base" keeps no special theme.
-    saved.specialTheme = themesCore.playerChoice(raw);
+    // Before « Effets visuels », a player who picked « Aucun » (or the old « Style de base ») keeps the effects off.
+    saved.themeEffects = themesCore.themeEffects(raw);
     // The photo carousel is the default background. Before 1.3.1 every save also wrote background: 'default', so
     // only a background the player picked in Paramètres (backgroundChosen) is kept.
     if (!saved.backgroundChosen) saved.background = 'carousel';
@@ -197,6 +198,65 @@ ipcMain.handle('gallery-clean', (_event, keep) => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// Images of the custom special themes (design/THEMES-V2.md): "theme-assets/<sha256>.<png|webp|jpg>" on the
+// website, downloaded once into <userData>/theme-assets/ and checked against the hash in their name
+// ---------------------------------------------------------------------------
+
+const THEME_ASSET_MAX = 256 * 1024;
+const THEME_ASSET_TYPES = { png: 'image/png', webp: 'image/webp', jpg: 'image/jpeg' };
+const themeAssetCache = () => path.join(app.getPath('userData'), 'theme-assets');
+const themeAssetDownloads = new Map(); // file name -> promise (one download per image even if asked twice)
+
+// The bytes really are the image the name promises: right hash, right format, not too big.
+function validThemeAsset(file, data) {
+  const [hash, ext] = file.split('.');
+  if (!data.length || data.length > THEME_ASSET_MAX) return false;
+  if (crypto.createHash('sha256').update(data).digest('hex') !== hash) return false;
+  if (ext === 'png') return data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  if (ext === 'jpg') return data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff;
+  return data.subarray(0, 4).toString('latin1') === 'RIFF' && data.subarray(8, 12).toString('latin1') === 'WEBP';
+}
+
+async function themeAsset(file) {
+  const local = path.join(themeAssetCache(), file);
+  try {
+    const cached = fs.readFileSync(local);
+    if (validThemeAsset(file, cached)) return cached;
+    fs.rmSync(local, { force: true });
+  } catch {
+    // not downloaded yet
+  }
+  const res = await fetch(new URL(`theme-assets/${file}`, SERVER_URL), { signal: AbortSignal.timeout(30_000) });
+  if (!res.ok) return null;
+  const data = Buffer.from(await res.arrayBuffer());
+  if (!validThemeAsset(file, data)) return null;
+  fs.mkdirSync(themeAssetCache(), { recursive: true });
+  fs.writeFileSync(local, data);
+  return data;
+}
+
+// Returns the image as a data: URL (the window only shows local images), or null: the layer is then skipped.
+ipcMain.handle('theme-image', async (_event, imagePath) => {
+  if (typeof imagePath !== 'string' || !themesCore.IMAGE.test(imagePath)) return null;
+  const file = imagePath.slice('theme-assets/'.length);
+  if (!themeAssetDownloads.has(file)) {
+    themeAssetDownloads.set(file, themeAsset(file).catch(() => null).finally(() => themeAssetDownloads.delete(file)));
+  }
+  const data = await themeAssetDownloads.get(file);
+  return data ? `data:${THEME_ASSET_TYPES[file.split('.').pop()]};base64,${data.toString('base64')}` : null;
+});
+
+// Images no custom theme of the pack uses any more are removed from the disk.
+function cleanThemeAssets(themes) {
+  const wanted = new Set(themes.custom.flatMap((c) => c.layers.filter((l) => l.image).map((l) => l.image.slice('theme-assets/'.length))));
+  try {
+    for (const name of fs.readdirSync(themeAssetCache())) if (!wanted.has(name)) fs.rmSync(path.join(themeAssetCache(), name), { force: true });
+  } catch {
+    // no images yet
+  }
+}
+
 // "Proposer une photo": sent to the website, an admin approves or refuses it there.
 ipcMain.handle('gallery-submit', async (_event, { name, bytes }) => {
   const data = Buffer.from(bytes || []);
@@ -226,6 +286,8 @@ ipcMain.handle('pack', async () => {
     discordState.season = pack.season || 'Saison 3';
     const server = await serverStatus();
     const installed = modpack.installedState(instanceDir(pack.season));
+    const themes = themesCore.sanitizeThemes(pack.themes);
+    cleanThemeAssets(themes);
     return {
       name: pack.name,
       season: pack.season || 'Saison 3',
@@ -235,7 +297,7 @@ ipcMain.handle('pack', async () => {
       minecraft: pack.versionId,
       serverStatus: server,
       maintenance: pack.maintenance?.enabled ? pack.maintenance : null,
-      themes: themesCore.sanitizeThemes(pack.themes), // special themes the admin turned on
+      themes, // special themes the admin turned on, their priority order and the custom themes
       gallery: Array.isArray(pack.gallery) ? pack.gallery.filter((p) => PHOTO_FILE.test(p.file)).map((p) => p.file) : [],
       live: pack.live?.enabled ? { kind: pack.live.kind, by: pack.live.by || '', message: pack.live.message || '', since: pack.live.since } : null,
       modpackHidden: Boolean(pack.modpackHidden), // hidden from the admin website

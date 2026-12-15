@@ -1281,7 +1281,8 @@ body.winter {
 }
 
 /* night sky behind everything (the photo carousel, when chosen, covers it) */
-body.winter .winter-sky {
+body.winter .winter-sky,
+body.custom-aurora .winter-sky {
   display: block;
   position: fixed;
   inset: 0;
@@ -1302,15 +1303,24 @@ body.with-aurora .winter-aurora {
   display: block;
 }
 
+/* a custom theme's aurora layer (seasons.js): the same aurora, in its colours, without the snowy hills */
+body.custom-aurora .winter-aurora {
+  display: block;
+}
+
+body.custom-aurora:not(.winter) .winter-hills {
+  display: none;
+}
+
 .winter-aurora i {
   position: absolute;
   border-radius: 50%;
   mix-blend-mode: screen;
 }
 
-.winter-aurora i:nth-child(1) { width: 60%; height: 55%; left: 5%; top: 20%; background: #4fe3c1; animation: aurora-sway 14s ease-in-out infinite alternate; }
-.winter-aurora i:nth-child(2) { width: 50%; height: 50%; left: 40%; top: 10%; background: #9b8cff; animation: aurora-sway 18s ease-in-out infinite alternate-reverse; }
-.winter-aurora i:nth-child(3) { width: 35%; height: 40%; left: 65%; top: 35%; background: #3fb5ff; animation: aurora-sway 11s ease-in-out infinite alternate; }
+.winter-aurora i:nth-child(1) { width: 60%; height: 55%; left: 5%; top: 20%; background: var(--aurora-1, #4fe3c1); animation: aurora-sway 14s ease-in-out infinite alternate; }
+.winter-aurora i:nth-child(2) { width: 50%; height: 50%; left: 40%; top: 10%; background: var(--aurora-2, #9b8cff); animation: aurora-sway 18s ease-in-out infinite alternate-reverse; }
+.winter-aurora i:nth-child(3) { width: 35%; height: 40%; left: 65%; top: 35%; background: var(--aurora-3, #3fb5ff); animation: aurora-sway 11s ease-in-out infinite alternate; }
 
 @keyframes aurora-sway {
   from { transform: translate(-6%, 0) scaleX(1); }
@@ -1407,29 +1417,6 @@ body.winter .online-player::after {
   background: #fff;
 }
 
-.winter-effects {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px 12px;
-  font-size: 13px;
-}
-
-.winter-amount {
-  grid-column: 1 / -1;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.winter-amount input {
-  flex: 1;
-}
-
-.winter-amount output {
-  min-width: 64px;
-  color: var(--muted);
-}
-
 dialog.gold-unlocked {
   width: 380px;
   border-color: rgba(255, 179, 92, 0.5);
@@ -1461,14 +1448,6 @@ dialog.gold-unlocked[open] {
 
 /* ---------- Other special themes (seasons.js): a tint behind everything and their own JOUER ----------
    Only while the theme is on (body.theme-*): the player's colour palette comes back as soon as it is off. */
-.choice.wrap {
-  flex-wrap: wrap;
-}
-
-/* sized to their label: a stretched last button (« Aucun ») looked like a separate action */
-.choice.wrap button {
-  flex: 0 1 auto;
-}
 
 body.theme-christmas {
   background:
@@ -1561,6 +1540,22 @@ body.theme-halloween .play:not(.install) {
 }
 body.theme-halloween .play-arrow { color: #fff; background: linear-gradient(135deg, #7d3fc4, #4c2385); }
 body.theme-halloween .progress-bar:not(.indeterminate) { background: linear-gradient(90deg, #7d3fc4, #ffa046); }
+
+/* Custom themes (made on the admin website, seasons.js): accent and background tint from CSS variables */
+body.custom-theme.custom-tint {
+  background:
+    radial-gradient(circle at 15% 20%, rgba(var(--ct-tint-rgb), var(--ct-tint-a)), transparent 45%),
+    radial-gradient(circle at 85% 90%, rgba(var(--ct-tint-rgb), var(--ct-tint-b)), transparent 42%),
+    var(--ct-bg);
+}
+
+body.custom-theme.custom-accent .play:not(.install) {
+  color: var(--ct-on-accent);
+  background: linear-gradient(135deg, var(--ct-accent), var(--ct-accent-dark));
+  box-shadow: 0 10px 30px rgba(var(--ct-accent-rgb), 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+body.custom-theme.custom-accent .play-arrow { color: var(--ct-on-accent); background: var(--ct-accent-dark); }
+body.custom-theme.custom-accent .progress-bar:not(.indeterminate) { background: linear-gradient(90deg, var(--ct-accent-dark), var(--ct-accent)); }
 
 @media (prefers-reduced-motion: reduce) {
   .winter-aurora i,
