@@ -29,6 +29,8 @@ release** `[dev_update] [2.0.0] ...` once everything works and the owner says go
   NOT Discord's phoenix/logo. Reference: `design/anim-final.html` (canvas prototype made with only egui-compatible
   techniques: textures/tiles, paths, gradient meshes, additive glow sprites = premultiplied colours with alpha 0).
   Plays once after migration (settings `rebirthPending`), **replayable from the dev section**.
+  In the launcher the welcome title card must STAY until the player clicks "Faire le tour" (starts the tutorial)
+  or a small "Passer" link — the owner found it left too fast. In the prototype it holds ~6 s (T_OUT=12.4).
 - **Tutorial** after the animation: 3-4 coach marks (big button, Nouvelles, Photos, Moi), skippable, shown once
   (`tutorialDone`), replayable from Paramètres and the dev section.
 - **Reverse bridge Rust -> Electron for devs**: dev-section button "Revenir à Electron". Releases must keep the

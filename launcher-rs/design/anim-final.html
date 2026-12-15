@@ -42,7 +42,7 @@ const OLD_SRC='data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAUDBAQEAw
 const W=1000,H=620,CX=500,CY=310,IPX=560,IPY=272;
 // ---- timeline (seconds) ----
 const T_FROST=0.35,BEATS=[.6,.8,1.15,1.35],T_CRACK=1.5,T_SHATTER=2.0,T_BIRD=3.35,T_IGNITE=4.26,T_TRACE=4.5,T_FILL=4.66,T_FLAP=4.72,T_WAVE=5.12,T_IRIS=5.18,T_DISS=5.22,
-  T_DIM=5.75,T_OVER=6.35,T_TITLE=6.42,T_OUT=8.6,T_FLY=T_OUT+.25,T_LAND=T_OUT+.9,T_END=10.0;
+  T_DIM=5.75,T_OVER=6.35,T_TITLE=6.42,T_OUT=12.4,T_FLY=T_OUT+.25,T_LAND=T_OUT+.9,T_END=13.8;
 const CHAPTERS=[['Gel',0],['Éclats',T_SHATTER],['Harfang',T_BIRD],['Onde',T_WAVE],['Bienvenue',T_DIM],['Neige',T_OUT]];
 // ---- math ----
 const clamp=(x,a,b)=>x<a?a:x>b?b:x, cl01=x=>x<0?0:x>1?1:x, lerp=(a,b,t)=>a+(b-a)*t;
