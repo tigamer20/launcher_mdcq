@@ -18,6 +18,7 @@ const PERMISSIONS = {
   maintenance: 'Mode maintenance',
   live: 'Mode live / enregistrement',
   gallery: 'Photos du launcher',
+  themes: 'Thèmes spéciaux',
   server: 'Réglages du serveur',
   players: 'Joueurs',
   modpack: 'Modpack',
