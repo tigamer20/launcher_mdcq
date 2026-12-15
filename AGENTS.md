@@ -13,3 +13,11 @@ Current project: rewriting the Electron launcher (`src/`) in Rust (`launcher-rs/
    Setup if missing: `rustup target add x86_64-pc-windows-gnu` and `apt-get install -y gcc-mingw-w64-x86-64`.
 5. The commit trailers mentioned in PLAN.md are for Claude sessions only; use your own convention.
 6. User-facing text in the launcher is French (Québec).
+
+## Handoff note (2026-12-14)
+
+`launcher-rs/PLAN.md` is the source of truth for current progress and the next tasks. The Rust app core and initial
+egui UI are working; winter effects have a basic Rust port; the reverse Electron bridge is wired. Latest code
+commit pushed to `rust-launcher`: `87f1dcd`. Linux and Windows GNU checks pass; Rust tests: 136 passed, 4 ignored;
+Electron bridge tests: 32/32. No dev release has been published. Continue from the partial items in PLAN.md; do not
+repeat module merges or the completed foundation work.
