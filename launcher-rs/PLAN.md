@@ -55,7 +55,8 @@ release** `[dev_update] [2.0.0] ...` once everything works and the owner says go
   real title-bar mark. Dev-only env vars: `ATM_REBIRTH_FREEZE=<seconds>` renders that fixed timeline time while the
   intro is Rebirth (deterministic screenshots); `ATM_REBIRTH_PERF=1` prints frame build time (render + finish) to
   stderr every 120 frames.
-- Special themes (branch `themes-rust`): `pack.themes` (crate::themes: defaults winter only, selection rule
+- Special themes (merged on `rust-launcher` with the admin toggles and the Electron port; shared contract in
+  `admin-panel/themes.js`, `src/renderer/themes-core.js`, `src/themes.rs`, keep the three in sync): `pack.themes` (crate::themes: defaults winter only, selection rule
   `settings.specialTheme` 'auto'|'none'|<key>, priority halloween > christmas > easter > winter > fall > summer >
   spring, legacy `winter.style` 'base'/'classic' = 'none'). Overlay in `src/app/themes/` (winter.rs unchanged
   physics, seasonal.rs for Noël/Pâques/Printemps/Été/Automne/Halloween), « Thème spécial » picker in Moi. Paused in

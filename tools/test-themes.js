@@ -45,6 +45,7 @@ test('player choice: specialTheme, then the old winter style', () => {
   assert.equal(core.playerChoice(null), 'auto');
   assert.equal(core.playerChoice({ winter: { style: 'winter' } }), 'auto');
   assert.equal(core.playerChoice({ winter: { style: 'base' } }), 'none'); // "Style de base" before themes existed
+  assert.equal(core.playerChoice({ winter: { style: 'classic' } }), 'none'); // early Rust builds wrote 'classic'
   assert.equal(core.playerChoice({ specialTheme: 'auto', winter: { style: 'base' } }), 'auto'); // present: wins
   assert.equal(core.playerChoice({ specialTheme: 'fall' }), 'fall');
   assert.equal(core.playerChoice({ specialTheme: 'none' }), 'none');

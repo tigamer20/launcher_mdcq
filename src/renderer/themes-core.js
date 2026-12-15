@@ -35,12 +35,13 @@
     return PRIORITY.filter((key) => clean[key]);
   }
 
-  /** settings.specialTheme, cleaned: 'auto' | 'none' | a theme key. Before it existed, winter.style 'base' meant none. */
+  /** settings.specialTheme, cleaned: 'auto' | 'none' | a theme key. Before it existed, winter.style 'base' (or 'classic') meant none. */
   function playerChoice(settings) {
     const s = settings && typeof settings === 'object' ? settings : {};
     const choice = s.specialTheme;
     if (choice === 'auto' || choice === 'none' || KEYS.includes(choice)) return choice;
-    if (choice === undefined && s.winter && s.winter.style === 'base') return 'none';
+    // ('classic' was written by early builds of the Rust launcher for the same choice.)
+    if (choice === undefined && s.winter && (s.winter.style === 'base' || s.winter.style === 'classic')) return 'none';
     return 'auto';
   }
 

@@ -670,7 +670,7 @@ impl LauncherApp {
             ui.add_space(4.0);
             let mut amount = winter.get("amount").and_then(serde_json::Value::as_u64).unwrap_or(1).min(2) as u32;
             ui.horizontal(|ui| {
-                ui.label(if active == themes::Theme::Winter { "Quantité de neige" } else { "Quantité d'effets" });
+                ui.label(if matches!(active, themes::Theme::Winter | themes::Theme::Christmas) { "Quantité de neige" } else { "Quantité d'effets" });
                 for (value, label) in [(0, "Légère"), (1, "Normale"), (2, "Tempête")] {
                     if ui.selectable_label(amount == value, label).clicked() { amount = value; save_winter_setting(&mut self.settings, "amount", serde_json::json!(amount)); }
                 }

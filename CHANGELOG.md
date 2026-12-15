@@ -1,5 +1,15 @@
 # Notes de version
 
+## Prochaine version
+
+### Site admin
+- **Thèmes spéciaux** : nouveaux interrupteurs dans le Tableau de bord pour activer ou désactiver chaque thème des launchers (Hiver, Noël, Pâques, Printemps, Été, Automne, Halloween). Chaque changement s'enregistre tout de suite et les launchers l'appliquent à leur prochaine actualisation, sans redémarrer. Nouvelle permission « Thèmes spéciaux » pour les comptes.
+
+### Launcher
+- **6 nouveaux thèmes** en plus de l'Hiver : Noël (neige douce, guirlande lumineuse, étoiles dorées), Pâques (confettis pastel, œufs décorés), Printemps (pétales de cerisier), Été (soleil, rayons, lucioles), Automne (feuilles d'érable au vent) et Halloween (chauves-souris, brume, lune).
+- Nouveau choix **« Thème spécial »** dans Paramètres : « Automatique » (le thème activé par l'équipe), un des thèmes activés, ou « Aucun ». Les effets de l'Hiver restent réglables quand l'Hiver est affiché, et la quantité d'effets s'applique à tous les thèmes.
+- Les thèmes s'arrêtent pendant que tu joues et ralentissent si ton ordinateur demande moins d'animations.
+
 ## v1.5.1
 
 ### Launcher
