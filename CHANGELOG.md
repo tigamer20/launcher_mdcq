@@ -6,7 +6,7 @@
 - **Le nouveau launcher arrive bientôt** : une petite bannière l'annonce. Elle se ferme d'un clic et ne revient plus.
 - Test de compatibilité silencieux : en arrière-plan, au plus une fois par jour, le launcher vérifie que le nouveau launcher pourra démarrer sur ton PC. Rien n'est remplacé et ça ne ralentit pas tes parties.
 - Quand la version 2.0 officielle sortira, le passage au nouveau launcher se fera en une seule ouverture, sans rien réinstaller (compte, réglages et modpack gardés, retour arrière automatique en cas de problème).
-- Statistiques anonymes envoyées au site admin (démarrage, lancement du jeu, test de compatibilité, transfert, erreurs) pour repérer les problèmes plus vite. Aucune adresse IP n'est gardée.
+- Statistiques du launcher envoyées au site admin (démarrage, lancement du jeu, test de compatibilité, transfert, erreurs), avec ton nom Minecraft si tu es connecté, pour repérer les problèmes plus vite. Aucune adresse IP n'est gardée.
 
 ### Site admin
 - **Nouveau site admin** refait au complet, au look du nouveau launcher : pensé pour le téléphone (barre de navigation en bas, menu coulissant), tableaux en cartes sur petit écran, confirmations et messages plus clairs, états de chargement et d'erreur avec « Réessayer ».
