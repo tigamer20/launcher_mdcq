@@ -53,6 +53,13 @@
       <button id="btn-update-later" class="close-banner" title="Masquer">✕</button>
     </div>
 
+    <!-- 1.5.x only: the new (Rust) launcher is coming; hidden with ✕ (remembered: rustBannerDismissed) -->
+    <div class="update-banner rust-banner" id="rust-banner" role="note" hidden>
+      <span class="rust-banner-tag">Nouveau</span>
+      <span><strong>Le nouveau launcher arrive bientôt</strong> · Plus rapide et plus léger, il remplacera celui-ci tout seul : rien à réinstaller.</span>
+      <button id="btn-rust-banner-close" class="close-banner" title="Masquer" aria-label="Masquer">✕</button>
+    </div>
+
     <!-- Live / YouTube recording in progress (admin website): a red band while it lasts -->
     <div id="live-band" class="live-band" hidden>
       <span class="live-dot"></span>
