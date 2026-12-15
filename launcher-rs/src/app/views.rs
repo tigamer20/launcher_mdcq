@@ -1,6 +1,6 @@
 //! The four tabs and the title bar (design/home-photo.html, option 2 "photo plein écran").
 use super::theme::{self, font, CtaKind, Weight};
-use super::{save_setting, save_winter_setting, Event, Job, LauncherApp, Tab, CAROUSEL_FADE, CAROUSEL_SECONDS};
+use super::{save_setting, Event, Job, LauncherApp, Tab, CAROUSEL_FADE, CAROUSEL_SECONDS};
 use crate::config;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke};
 use std::thread;
@@ -174,7 +174,7 @@ impl LauncherApp {
 
         // hero (left)
         let title_rect = painter.text(pos2(left - 2.0, status_y - 26.0), Align2::LEFT_BOTTOM, &title, font(54.0, Weight::Black), Color32::WHITE);
-        let accent = super::themes::accent(self.active_theme()).unwrap_or(theme::MINT);
+        let accent = self.theme_accent().unwrap_or(theme::MINT);
         painter.text(pos2(left, title_rect.top() - 4.0), Align2::LEFT_BOTTOM, kicker.to_uppercase(), font(12.0, Weight::Semi), accent);
         self.draw_status_line(&painter, pos2(left, status_y));
 
@@ -291,7 +291,9 @@ impl LauncherApp {
             Cta::Solo => "JOUER EN SOLO".into(),
             Cta::Play => "JOUER".into(),
         };
-        let kind = match cta { Cta::Update => CtaKind::Amber, Cta::Solo => CtaKind::Muted, _ => CtaKind::Go };
+        // a custom theme's accent colours the green button (built-in themes keep the launcher's green)
+        let custom_accent = match self.active_theme() { Some(crate::themes::Active::Custom(c)) => c.accent.map(|[r, g, b]| Color32::from_rgb(r, g, b)), _ => None };
+        let kind = match cta { Cta::Update => CtaKind::Amber, Cta::Solo => CtaKind::Muted, _ => custom_accent.map_or(CtaKind::Go, CtaKind::Accent) };
         let enabled = matches!(cta, Cta::Install | Cta::Update | Cta::Solo | Cta::Play) || (cta == Cta::Login && self.login.is_none());
         let play_icon = matches!(cta, Cta::Play | Cta::Solo);
         if theme::big_button(ui, button, &label, play_icon, kind, enabled || cta == Cta::Busy && false).clicked() {
@@ -640,67 +642,40 @@ impl LauncherApp {
 }
 
 impl LauncherApp {
-    /// « Thème spécial »: the themes the admin turned on, the density, and the winter effects when winter shows.
+    /// « Effets visuels »: the only theme control left to the player (themes are chosen on the admin website).
     fn view_theme_settings(&mut self, ui: &mut egui::Ui) {
-        use crate::themes::{self, Choice};
-        let enabled = self.state.manifest.as_ref().map(|p| p.themes).unwrap_or_default();
-        let available = enabled.list();
-        let active = self.active_theme();
-        section(ui, "Thème spécial", |ui| {
-            if available.is_empty() {
-                ui.label(egui::RichText::new("Aucun thème spécial en ce moment").color(theme::MUTED));
-                return;
-            }
-            // A pick the admin turned off counts as Automatique (crate::themes::select).
-            let choice = match themes::choice(&self.settings) { Choice::Pick(t) if !enabled.is_on(t) => Choice::Auto, other => other };
-            let mut picked = None;
-            ui.horizontal_wrapped(|ui| {
-                let options = std::iter::once((Choice::Auto, "Automatique")).chain(available.iter().map(|t| (Choice::Pick(*t), t.label()))).chain(std::iter::once((Choice::Off, "Aucun")));
-                for (option, label) in options {
-                    if ui.selectable_label(choice == option, label).clicked() && choice != option { picked = Some(option); }
-                }
+        let mut on = crate::themes::effects_on(&self.settings);
+        section(ui, "Effets visuels", |ui| {
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                if switch(ui, &mut on).changed() { self.save_theme_effects(on); }
+                ui.label(if on { "Activés" } else { "Désactivés" });
             });
-            if let Some(option) = picked { self.save_special_theme(option); }
-            let active = if picked.is_some() { self.active_theme() } else { active };
-            if picked.unwrap_or(choice) == Choice::Auto {
-                let text = match active { Some(t) => format!("En ce moment : {}", t.label()), None => "Aucun thème en ce moment".into() };
-                ui.label(egui::RichText::new(text).color(theme::MUTED));
-            }
-            let Some(active) = active else { return };
-            let winter = self.settings.get("winter").cloned().unwrap_or_default();
-            ui.add_space(4.0);
-            let mut amount = winter.get("amount").and_then(serde_json::Value::as_u64).unwrap_or(1).min(2) as u32;
-            // same words as Electron: "Tempête" only fits the snowy themes
-            let snowy = matches!(active, themes::Theme::Winter | themes::Theme::Christmas);
-            // label centred on the row of buttons (a plain horizontal puts it at the top)
-            ui.allocate_ui_with_layout(vec2(ui.available_width(), 30.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.label(if snowy { "Quantité de neige" } else { "Quantité d'effets" });
-                for (value, label) in [(0, "Légère"), (1, "Normale"), (2, if snowy { "Tempête" } else { "Beaucoup" })] {
-                    if ui.selectable_label(amount == value, label).clicked() { amount = value; save_winter_setting(&mut self.settings, "amount", serde_json::json!(amount)); }
-                }
-            });
-            if active != themes::Theme::Winter { return; }
-            let effect = |key: &str| winter.get("effects").and_then(|v| v.get(key)).and_then(serde_json::Value::as_bool).unwrap_or(true);
-            egui::Grid::new("winter-effects").num_columns(2).spacing(vec2(24.0, 6.0)).show(ui, |ui| {
-                for (i, (key, label)) in [("snow", "Neige"), ("physics", "Rebondir contre le curseur"), ("pile", "Accumulation au sol"), ("wind", "Vent du curseur"), ("aurora", "Aurore boréale"), ("frost", "Givre autour du curseur"), ("gold", "Flocons dorés")].into_iter().enumerate() {
-                    let mut value = effect(key);
-                    if ui.checkbox(&mut value, label).changed() { save_winter_setting(&mut self.settings, key, serde_json::Value::Bool(value)); }
-                    if i % 2 == 1 { ui.end_row(); }
-                }
-            });
-            let gold = winter.get("gold").and_then(serde_json::Value::as_u64).unwrap_or(0);
-            ui.label(egui::RichText::new(format!("Flocons dorés attrapés : {gold}")).color(theme::AMBER));
+            ui.label(egui::RichText::new("Neige, feuilles et autres effets des thèmes spéciaux. Les désactiver peut aider sur un ordinateur lent.").color(theme::MUTED));
+            let gold = self.settings.get("winter").and_then(|w| w.get("gold")).and_then(serde_json::Value::as_u64).unwrap_or(0);
+            if gold > 0 { ui.label(egui::RichText::new(format!("Flocons dorés attrapés : {gold}")).color(theme::AMBER)); }
         });
     }
 
-    /// Saves `specialTheme`, and keeps the old `winter.style` in step for launchers that only know it.
-    fn save_special_theme(&mut self, choice: crate::themes::Choice) {
-        save_setting(&mut self.settings, "specialTheme", serde_json::json!(choice.key()));
-        let style = if choice == crate::themes::Choice::Off { "base" } else { "winter" };
+    /// Saves `themeEffects`, and keeps `specialTheme` / `winter.style` in step for older launchers (Electron fallback).
+    fn save_theme_effects(&mut self, on: bool) {
+        save_setting(&mut self.settings, "themeEffects", serde_json::Value::Bool(on));
+        save_setting(&mut self.settings, "specialTheme", serde_json::json!(if on { "auto" } else { "none" }));
         let mut winter = self.settings.get("winter").cloned().unwrap_or_else(|| crate::settings::defaults()["winter"].clone());
-        if let Some(map) = winter.as_object_mut() { map.insert("style".into(), serde_json::json!(style)); }
+        if let Some(map) = winter.as_object_mut() { map.insert("style".into(), serde_json::json!(if on { "winter" } else { "base" })); }
         save_setting(&mut self.settings, "winter", winter);
     }
+}
+
+/// An on/off switch (green when on), animated.
+fn switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+    let (rect, mut response) = ui.allocate_exact_size(vec2(40.0, 22.0), Sense::click());
+    if response.clicked() { *on = !*on; response.mark_changed(); }
+    let t = ui.ctx().animate_bool(response.id, *on);
+    let track = theme::lerp_color(Color32::from_rgb(58, 63, 75), theme::GO, t);
+    ui.painter().rect_filled(rect, CornerRadius::same(11), track);
+    let knob = pos2(rect.left() + 11.0 + t * (rect.width() - 22.0), rect.center().y);
+    ui.painter().circle_filled(knob, 8.0, Color32::WHITE);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn section(ui: &mut egui::Ui, title: &str, content: impl FnOnce(&mut egui::Ui)) {

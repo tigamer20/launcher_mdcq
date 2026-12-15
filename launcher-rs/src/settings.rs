@@ -50,8 +50,8 @@ pub fn defaults() -> Value {
             "amount": 1,
             "gold": 0
         },
-        // Special theme: "auto" (what the admin turned on), "none", or a theme key (crate::themes).
-        "specialTheme": "auto",
+        // « Effets visuels »: special themes chosen on the admin website, or always the base look (crate::themes).
+        "themeEffects": true,
         // New in the Rust launcher: first-run animation and tutorial.
         "tutorialDone": false,
         "rebirthSeen": false
@@ -65,9 +65,9 @@ pub fn load() -> Value {
         .ok()
         .and_then(|s| serde_json::from_str::<Value>(&s).ok());
     if let (Some(Value::Object(saved)), Value::Object(map)) = (saved, &mut out) {
-        // Winter style turned off before special themes existed: keep the base look.
-        if !saved.contains_key("specialTheme") && crate::themes::choice(&Value::Object(saved.clone())) == crate::themes::Choice::Off {
-            map.insert("specialTheme".into(), json!("none"));
+        // Players who had turned theme effects off keep the base look.
+        if crate::themes::legacy_effects_off(&saved) {
+            map.insert("themeEffects".into(), json!(false));
         }
         for (k, v) in saved {
             map.insert(k, v);

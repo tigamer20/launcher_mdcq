@@ -63,8 +63,10 @@ pub struct LauncherApp {
     rebirth_started: Option<f64>,
     rebirth: intro::RebirthState,
     snow: themes::winter::SnowField,
-    /// The other special themes (themes/seasonal.rs).
+    /// The other built-in special themes (themes/seasonal.rs).
     fx: themes::seasonal::Field,
+    /// Custom themes from the admin website (themes/custom.rs).
+    custom_fx: themes::custom::Field,
     /// Areas the theme layer leaves empty this frame (the home title).
     theme_exclude: Vec<egui::Rect>,
     /// Screen rectangles of the parts the tutorial points at.
@@ -124,7 +126,7 @@ impl LauncherApp {
             state: State::default(), events, sender, tab: Tab::Home, settings, beta_key, discord, in_game: false, job: Job::None,
             account, login: None, login_error: None, installed: None, photos: HashMap::new(), loading_photos: HashSet::new(),
             carousel: Carousel::default(), viewer: None, intro, rebirth_started: None, rebirth: Default::default(),
-            snow: Default::default(), fx: Default::default(), theme_exclude: Vec::new(), anchors: HashMap::new(), loaded_at: None, started_at: None,
+            snow: Default::default(), fx: Default::default(), custom_fx: Default::default(), theme_exclude: Vec::new(), anchors: HashMap::new(), loaded_at: None, started_at: None,
         }
     }
 
@@ -345,16 +347,6 @@ fn save_setting(settings: &mut serde_json::Value, key: &str, value: serde_json::
     if crate::settings::save(&changes).is_ok() {
         if let serde_json::Value::Object(map) = settings { map.insert(key.to_string(), value); }
     }
-}
-
-fn save_winter_setting(settings: &mut serde_json::Value, key: &str, value: serde_json::Value) {
-    let mut winter = settings.get("winter").cloned().unwrap_or_else(|| crate::settings::defaults()["winter"].clone());
-    if key == "amount" {
-        if let Some(map) = winter.as_object_mut() { map.insert(key.into(), value); }
-    } else if let Some(effects) = winter.get_mut("effects").and_then(serde_json::Value::as_object_mut) {
-        effects.insert(key.into(), value);
-    }
-    save_setting(settings, "winter", winter);
 }
 
 fn rand_unit(state: &mut u32) -> f32 {
