@@ -107,6 +107,9 @@ impl Field {
         a + (b - a) * self.rnd()
     }
 
+    // Kept out of draw_theme: inlining the three renderers into one function made LLVM overflow its stack when
+    // compiling for Windows (release build), so each renderer stays a separate function.
+    #[inline(never)]
     pub(super) fn draw(&mut self, ctx: &egui::Context, painter: &egui::Painter, theme: &CustomTheme, speed: f32, exclude: &[Rect]) {
         let rect = painter.clip_rect();
         if rect.width() < 1.0 || rect.height() < 1.0 { return; }
@@ -137,11 +140,7 @@ impl Field {
                 Layer::Particles(p) => self.particles(&mut mesh, index, p, rect, dt, still, exclude, None),
                 Layer::Garland { colors } => seasonal::garland(painter, &mut mesh, rect, t, still, &palette(colors, &CHRISTMAS)),
                 Layer::Fog { color, opacity } => fog(&mut mesh, rect, t, rgb(*color), *opacity),
-                Layer::Glow { corner, color, rays } => {
-                    let c = rgb(*color);
-                    let inner = lerp(c, Color32::WHITE, 0.5);
-                    seasonal::sun(&mut mesh, rect, t, still, *corner == Corner::TopLeft, c, with_alpha(c, 70.0 / 255.0), with_alpha(inner, 150.0 / 255.0), *rays);
-                }
+                Layer::Glow { corner, color, rays } => glow_layer(&mut mesh, rect, t, still, *corner, *color, *rays),
                 Layer::Moon => seasonal::moon(&mut mesh, rect, 1.0),
                 Layer::Aurora { colors } => super::winter::aurora(painter, rect, t, &palette(colors, &AURORA), 22),
             }
@@ -150,6 +149,7 @@ impl Field {
         ctx.request_repaint_after(Duration::from_millis(if still { 50 } else { 16 }));
     }
 
+    #[inline(never)]
     fn init(&mut self, theme: &CustomTheme, rect: Rect) {
         self.theme = Some(theme.clone());
         self.rect = Some(rect);
@@ -161,6 +161,7 @@ impl Field {
     }
 
     /// A new particle anywhere on screen (leaving an edge brings it back from the opposite one, see particles()).
+    #[inline(never)]
     fn spawn(&mut self, p: &Particles, rect: Rect) -> Part {
         let colors = palette(&p.colors, kind_colors(p.kind));
         let color = colors[(self.rnd() * colors.len() as f32) as usize % colors.len()];
@@ -188,6 +189,7 @@ impl Field {
     }
 
     #[allow(clippy::too_many_arguments)]
+#[inline(never)] // see draw() in custom.rs: keeps LLVM within its stack on Windows
     fn particles(&mut self, mesh: &mut Mesh, index: usize, p: &Particles, rect: Rect, dt: f32, still: bool, exclude: &[Rect], image: Option<Vec2>) {
         let t = self.time;
         let Some(mut parts) = self.parts.get_mut(index).map(std::mem::take) else { return };
@@ -225,6 +227,15 @@ impl Field {
     }
 }
 
+/// Glow layer (sun-like). Its own function: inlined into Field::draw it crashed LLVM's instruction selection
+/// when compiling for Windows in release mode.
+#[inline(never)]
+fn glow_layer(mesh: &mut Mesh, rect: Rect, t: f32, still: bool, corner: Corner, color: Rgb, rays: bool) {
+    let c = rgb(color);
+    let inner = lerp(c, Color32::WHITE, 0.5);
+    seasonal::sun(mesh, rect, t, still, corner == Corner::TopLeft, c, with_alpha(c, 70.0 / 255.0), with_alpha(inner, 150.0 / 255.0), rays);
+}
+
 /// How far outside the window a particle may go before it comes back (its whole shape must be out).
 fn margin(kind: Kind, size: f32) -> f32 {
     match kind {
@@ -236,6 +247,7 @@ fn margin(kind: Kind, size: f32) -> f32 {
 
 /// One particle of a built-in kind; `size` is its overall size in px.
 #[allow(clippy::too_many_arguments)]
+#[inline(never)] // see draw() in custom.rs: keeps LLVM within its stack on Windows
 fn draw_part(mesh: &mut Mesh, part: &Part, kind: Kind, opacity: f32, t: f32, still: bool, colors: &[Color32], own_colors: bool) {
     let c = pos2(part.x, part.y);
     let r = part.size / 2.0;
@@ -305,6 +317,7 @@ fn sprite(mesh: &mut Mesh, c: Pos2, size: f32, aspect: Vec2, rot: f32, tint: Col
 }
 
 /// Big soft blobs drifting along the bottom (Halloween's fog), from the clock alone.
+#[inline(never)] // see draw() in custom.rs: keeps LLVM within its stack on Windows
 fn fog(mesh: &mut Mesh, rect: Rect, t: f32, color: Color32, opacity: f32) {
     for i in 0..8u32 {
         let h = |k: u32| { let mut s = (i * 7 + k).wrapping_mul(0x9e37_79b9) | 1; super::super::rand_unit(&mut s) };
@@ -345,6 +358,7 @@ const MAX_BYTES: u64 = 512 * 1024;
 impl Images {
     /// The texture and its unit aspect (longest side 1), starting the download the first time; None until ready
     /// or when the image failed (the layer is then skipped).
+    #[inline(never)]
     fn texture(&mut self, ctx: &egui::Context, path: &str) -> Option<(egui::TextureId, Vec2)> {
         while let Ok((done, image)) = self.rx.try_recv() {
             let state = match image {

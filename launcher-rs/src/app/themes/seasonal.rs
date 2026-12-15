@@ -53,6 +53,9 @@ impl Field {
         a + (b - a) * self.rnd()
     }
 
+    // Kept out of draw_theme: inlining the three renderers into one function made LLVM overflow its stack when
+    // compiling for Windows (release build), so each renderer stays a separate function.
+    #[inline(never)]
     pub(super) fn draw(&mut self, ctx: &egui::Context, painter: &egui::Painter, theme: Theme, amount: usize, speed: f32, exclude: &[Rect]) {
         let rect = painter.clip_rect();
         if rect.width() < 1.0 || rect.height() < 1.0 { return; }
@@ -539,6 +542,7 @@ pub(super) fn bat(mesh: &mut Mesh, c: Pos2, s: f32, flap: f32, color: Color32) {
 }
 
 /// Garland of bulbs hanging from hooks along the top edge, blinking slowly (`colors` must not be empty).
+#[inline(never)] // see draw() in custom.rs: keeps LLVM within its stack on Windows
 pub(super) fn garland(painter: &egui::Painter, mesh: &mut Mesh, rect: Rect, t: f32, still: bool, colors: &[Color32]) {
     let hooks = (rect.width() / 200.0).round().max(3.0) as usize;
     let spacing = rect.width() / hooks as f32;
@@ -568,6 +572,7 @@ pub(super) fn garland(painter: &egui::Painter, mesh: &mut Mesh, rect: Rect, t: f
 
 /// A sun just outside a top corner: slow light rays toward the opposite bottom corner (optional) and two glows.
 #[allow(clippy::too_many_arguments)]
+#[inline(never)] // see draw() in custom.rs: keeps LLVM within its stack on Windows
 pub(super) fn sun(mesh: &mut Mesh, rect: Rect, t: f32, still: bool, left: bool, ray: Color32, outer: Color32, inner: Color32, rays: bool) {
     let sun = if left { pos2(rect.left() - 10.0, rect.top() - 10.0) } else { pos2(rect.right() + 10.0, rect.top() - 10.0) };
     let length = rect.width().max(rect.height()) * 1.25;
@@ -593,6 +598,7 @@ pub(super) fn sun(mesh: &mut Mesh, rect: Rect, t: f32, still: bool, left: bool, 
 }
 
 /// The full moon of Halloween near the top-left corner; `light` < 1 dims it (flicker).
+#[inline(never)] // see draw() in custom.rs: keeps LLVM within its stack on Windows
 pub(super) fn moon(mesh: &mut Mesh, rect: Rect, light: f32) {
     let moon = pos2(rect.left() + 120.0, rect.top() + 92.0);
     glow(mesh, moon, 170.0, Color32::from_rgba_unmultiplied(255, 228, 170, (55.0 * light) as u8));

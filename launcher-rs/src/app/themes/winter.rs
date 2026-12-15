@@ -11,6 +11,9 @@ pub(in crate::app) struct SnowField { flakes: Vec<Flake>, pile: Vec<f32>, rng: u
 
 impl LauncherApp {
     /// `speed` < 1 slows everything down (reduced motion); flakes inside `exclude` are not drawn.
+    // Kept out of draw_theme: inlining the three renderers into one function made LLVM overflow its stack when
+    // compiling for Windows (release build), so each renderer stays a separate function.
+    #[inline(never)]
     pub(super) fn draw_winter(&mut self, ctx: &egui::Context, painter: &egui::Painter, speed: f32, exclude: &[egui::Rect]) {
         // Every effect is on: the per-effect toggles left Paramètres with themes v2 (only « Effets visuels » stays).
         let enabled = |_: &str| true;
@@ -111,6 +114,7 @@ impl LauncherApp {
 }
 
 /// Four slow wavy bands across the top (colours cycle through `colors`, not empty), `alpha` 0..255.
+#[inline(never)] // see draw() in custom.rs: keeps LLVM within its stack on Windows
 pub(super) fn aurora(painter: &egui::Painter, rect: egui::Rect, time: f32, colors: &[egui::Color32], alpha: u8) {
     for band in 0..4 {
         let points = (0..=32).map(|i| { let x = rect.left() + rect.width() * i as f32 / 32.0; let y = rect.top() + 80.0 + band as f32 * 17.0 + (x * 0.008 + time * 0.25 + band as f32).sin() * 24.0; egui::pos2(x, y) }).collect();
