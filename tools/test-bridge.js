@@ -135,6 +135,11 @@ test('acquireLock: one bridge at a time, stale lock taken over', () => {
   const release2 = bridge.acquireLock(dir);
   assert.equal(typeof release2, 'function');
   assert.equal(typeof bridge.acquireLock(dir, { now: Date.now() + 60 * 60_000 }), 'function'); // crashed holder
+  fs.writeFileSync(path.join(dir, 'bridge.lock'), '999999'); // a fresh lock from a launcher that quit
+  assert.equal(bridge.acquireLock(dir, { isAlive: () => true }), null); // holder still running: wait
+  const release3 = bridge.acquireLock(dir, { isAlive: () => false }); // holder gone: taken over at once
+  assert.equal(typeof release3, 'function');
+  release3();
 });
 
 test('swapWindows: replaces the exe through .new and keeps the old one as .old', () => {
@@ -912,6 +917,8 @@ test('telemetry: endpoint, install id, error codes', () => {
   assert.equal(telemetry.errorCode('install', { cancelled: true, message: 'Installation annulée.' }), null);
   assert.equal(telemetry.errorCode('play', Object.assign(new Error('maintenance'), { expected: true })), null);
   assert.ok(telemetry.errorCode('x'.repeat(50), new Error('y')).length <= 40);
+  assert.deepEqual(telemetry.sanitizeData('error', { code: 'a b/é:c', message: 'm' }), { code: 'ab:c', message: 'm' }); // site charset
+  assert.equal(telemetry.validatePayload({ installId: '3f2b8c1e-9a4d-4f6b-8e2a-1c5d7e9f0a1b', launcher: 'electron', version: '1.5.1', channel: 'official', os: 'windows', osVersion: '10', arch: 'x64', event: 'error', data: { code: 'a b' } }).ok, false);
 });
 
 test('telemetry.track: one POST with a valid body; nothing when not configured; never throws', async () => {

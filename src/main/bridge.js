@@ -418,7 +418,17 @@ function waitForStart(child, { spawnMs = 5000, watchMs = START_WATCH_MS } = {}) 
  * One bridge at a time (double-click during the migration): a lock file in rust-migration/, considered stale after
  * LOCK_STALE_MS (crashed attempt). Returns release() or null when another bridge holds it.
  */
-function acquireLock(dir, { fsImpl = fs, now = Date.now() } = {}) {
+/** Whether the process `pid` still runs (EPERM: it exists but belongs to someone else). */
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === 'EPERM';
+  }
+}
+
+function acquireLock(dir, { fsImpl = fs, now = Date.now(), isAlive = pidAlive } = {}) {
   const file = path.join(dir, 'bridge.lock');
   fsImpl.mkdirSync(dir, { recursive: true });
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -434,12 +444,17 @@ function acquireLock(dir, { fsImpl = fs, now = Date.now() } = {}) {
     } catch (err) {
       if (err.code !== 'EEXIST') throw err;
       let age = 0;
+      let holder = 0;
       try {
         age = now - fsImpl.statSync(file).mtimeMs;
+        holder = Number.parseInt(String(fsImpl.readFileSync(file, 'utf8')).trim(), 10);
       } catch {
         continue; // released in between
       }
-      if (age < LOCK_STALE_MS) return null;
+      // The holder quit (e.g. the player closed the launcher during a background probe download): its finally
+      // never ran, so the lock is stale now rather than after LOCK_STALE_MS.
+      const holderGone = Number.isInteger(holder) && holder > 0 && holder !== process.pid && !isAlive(holder);
+      if (age < LOCK_STALE_MS && !holderGone) return null;
       fsImpl.rmSync(file, { force: true });
     }
   }
@@ -719,6 +734,11 @@ async function probeCore(ctx) {
     const name = assetName(platform);
     if (!name || !repo) return state;
     const list = (async () => (await github(`${githubApi}/repos/${repo}/releases?per_page=30`)).json())();
+    // Pre-releases included on purpose (owner's spec: measure compatibility before the official 2.0). Accepted
+    // risk: the binary is only checked against the .sha256 of the same release, which is the same trust as the
+    // Electron file update itself (app-update.json from the same releases); it is only run with `--version`,
+    // inside <userData>/rust-migration, and is never swapped in for an official player (pickMigrationTarget /
+    // handoffTarget only migrate official players to an official release).
     const found = pickMigrationTarget(await withTimeout(list, GITHUB_TIMEOUT_MS, 'GitHub ne répond pas'), { platform, beta: true });
     if (!found) {
       log('probe: no Rust release yet');

@@ -26,7 +26,7 @@ const PERMISSIONS = {
   console: 'Console',
   news: 'Nouvelles',
   files: 'Fichiers joueurs',
-  launcher: 'Versions du launcher',
+  launcher: 'Launcher (versions et statistiques)',
   accounts: 'Comptes',
 };
 

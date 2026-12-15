@@ -35,7 +35,7 @@ const EVENTS = {
     reason: { type: 'string', max: 120 },
   },
   launch: { prepMs: { type: 'int', min: 0, max: 3_600_000 }, solo: { type: 'bool' } },
-  error: { code: { type: 'string', max: 40, required: true }, message: { type: 'string', max: 200 } },
+  error: { code: { type: 'string', max: 40, required: true, pattern: /[^A-Za-z0-9_.:-]/g }, message: { type: 'string', max: 200 } },
 };
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -57,7 +57,9 @@ function sanitizeData(event, data = {}) {
     const value = data[key];
     if (value === undefined || value === null) continue;
     if (rule.type === 'string') {
-      const text = scrub(value).slice(0, rule.max).trim();
+      let text = scrub(value);
+      if (rule.pattern) text = text.replace(rule.pattern, ''); // error codes: the site accepts [A-Za-z0-9_.:-] only
+      text = text.slice(0, rule.max).trim();
       if (text) out[key] = text;
     } else if (rule.type === 'int') {
       const n = Math.round(Number(value));
@@ -103,7 +105,7 @@ function validatePayload(body) {
       continue;
     }
     const bad =
-      (rule.type === 'string' && (typeof value !== 'string' || value.length > rule.max)) ||
+      (rule.type === 'string' && (typeof value !== 'string' || value.length > rule.max || (rule.pattern && (!value || new RegExp(rule.pattern.source).test(value))))) ||
       (rule.type === 'int' && (!isInt(value) || value < rule.min || value > rule.max)) ||
       (rule.type === 'bool' && typeof value !== 'boolean') ||
       (rule.type === 'version' && (typeof value !== 'string' || !VERSION.test(value))) ||

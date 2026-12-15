@@ -459,6 +459,8 @@ dialog.sheet[open] { animation: pop 0.2s var(--ease); }
 .toast .ic { color: var(--green); margin-top: 1px; }
 .toast.error-toast { border-color: rgba(255, 93, 93, 0.45); }
 .toast.error-toast .ic { color: var(--red); }
+.toast.warn-toast { border-color: rgba(255, 179, 71, 0.45); }
+.toast.warn-toast .ic { color: var(--amber); }
 .toast span { flex: 1; overflow-wrap: anywhere; }
 .toast button { border: 0; background: transparent; color: var(--text-3); cursor: pointer; padding: 2px; border-radius: 6px; display: grid; place-items: center; }
 .toast button .ic { color: inherit; width: 16px; height: 16px; margin: 0; }
@@ -478,7 +480,9 @@ dialog.sheet[open] { animation: pop 0.2s var(--ease); }
 .lx-kpis .kpi.hero { grid-column: 1 / -1; flex-direction: row; justify-content: space-between; align-items: center; }
 .kpi-trio { display: flex; gap: 18px; }
 .kpi-trio > div { display: flex; flex-direction: column; }
-.kpi-trio strong { font-size: 26px; }
+.kpi-trio { flex: none; }
+.kpi-trio strong { font-size: 26px; overflow-wrap: normal; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.lx-kpis .kpi.hero > div:first-child { min-width: 0; }
 .kpi-meter { height: 6px; border-radius: 999px; background: var(--s3); overflow: hidden; margin-top: 6px; }
 .kpi-meter > i { display: block; height: 100%; border-radius: 999px; background: var(--green); }
 .kpi-meter.sky > i { background: var(--sky); }
@@ -553,7 +557,7 @@ dialog.sheet[open] { animation: pop 0.2s var(--ease); }
 .dur span { font-size: 12px; color: var(--text-2); }
 .dur strong { font-size: 20px; font-variant-numeric: tabular-nums; }
 .mono { font-family: var(--mono); font-size: 12.5px; }
-.lx-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+.lx-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(104px, 1fr)); gap: 8px; margin-bottom: 12px; }
 .lx-filters select { min-width: 0; padding-left: 10px; padding-right: 26px; background-position: calc(100% - 14px) 50%, calc(100% - 9px) 50%; text-overflow: ellipsis; }
 .lx-filters .search { grid-column: 1 / -1; }
 .lx-more { display: flex; justify-content: center; margin-top: 10px; }

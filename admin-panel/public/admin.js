@@ -36,10 +36,13 @@ function icon(name, className = 'ic') {
 }
 
 // Toasts stack up (newest at the bottom), errors stay a bit longer, each can be closed.
-function toast(message, isError = false) {
+// kind: false = success, true = error, 'warn' = done but with a caveat (amber, not an error).
+function toast(message, kind = false) {
+  const isError = kind === true;
+  const isWarn = kind === 'warn';
   const close = el('button', { type: 'button', ariaLabel: 'Fermer' }, [icon('close')]);
-  const node = el('div', { className: `toast${isError ? ' error-toast' : ''}`, role: isError ? 'alert' : 'status' }, [
-    icon(isError ? 'alert' : 'check'),
+  const node = el('div', { className: `toast${isError ? ' error-toast' : isWarn ? ' warn-toast' : ''}`, role: isError ? 'alert' : 'status' }, [
+    icon(isError || isWarn ? 'alert' : 'check'),
     el('span', { textContent: message }),
     close,
   ]);
@@ -51,7 +54,7 @@ function toast(message, isError = false) {
   const list = $('toasts');
   list.append(node);
   while (list.children.length > 4) list.firstElementChild.remove();
-  setTimeout(remove, isError ? 7000 : 3800);
+  setTimeout(remove, isError || isWarn ? 7000 : 3800);
 }
 
 function formatSize(bytes) {
@@ -979,7 +982,7 @@ async function saveFile() {
     const result = await api('PUT', `/api/server-file?path=${encodeURIComponent(editor.file)}`, content, true);
     editor.original = content;
     $('editor-status').textContent = `Enregistré à ${new Date().toLocaleTimeString('fr-CA')}`;
-    if (result.warning) toast(result.warning, true);
+    if (result.warning) toast(result.warning, 'warn');
     else toast('Enregistré sur le serveur + commit sur admin-website');
     refreshPending();
   } catch (err) {
@@ -2502,7 +2505,7 @@ function lxInstallsCard() {
   const body = card('Installations', 'Les 300 installations vues le plus récemment. L\'ID est le début d\'un identifiant anonyme.', [
     el('div', { className: 'lx-filters' }, [
       el('label', { className: 'search' }, [icon('search'), search]),
-      options('launcher', LAUNCHER_NAMES, 'Launcher'),
+      options('launcher', LAUNCHER_NAMES, 'Type'),
       options('channel', CHANNEL_NAMES, 'Canal'),
       options('os', OS_NAMES, 'Système'),
     ]),

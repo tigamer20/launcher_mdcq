@@ -325,6 +325,75 @@ test('persistence: debounced, encrypted, restored on init', async () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+// --- abuse bounds (review fixes) -------------------------------------------------
+
+test('new installs are capped per IP per day and in all; known installs are never refused', async () => {
+  reset();
+  const send = (n, ip) => telemetry.receive(fakeReq(base({ installId: id(n) })), ip);
+  for (let n = 0; n < telemetry.NEW_INSTALLS_PER_IP; n += 1) await send(n, '1.1.1.1');
+  await assert.rejects(send(999, '1.1.1.1'), (err) => err.status === 429);
+  await send(0, '1.1.1.1'); // an install already known still reports
+  await send(1000, '2.2.2.2'); // another IP is not affected
+  tick(DAY);
+  await send(1001, '1.1.1.1'); // next day: allowed again
+  reset();
+  let accepted = 0;
+  for (let n = 0; n < telemetry.NEW_INSTALLS_PER_DAY + 20; n += 1) {
+    try {
+      await telemetry.receive(fakeReq(base({ installId: id(n) })), `10.0.${n >> 8}.${n & 255}`);
+      accepted += 1;
+    } catch (err) {
+      assert.strictEqual(err.status, 429);
+    }
+  }
+  assert.strictEqual(accepted, telemetry.NEW_INSTALLS_PER_DAY);
+});
+
+test('rate limit map: when full, the oldest IPs are dropped instead of refusing every new IP', () => {
+  reset();
+  for (let n = 0; n < telemetry.MAX_RATE_ENTRIES + 10; n += 1) assert.ok(telemetry.allow(`ip-${n}`));
+  assert.ok(telemetry._state().rates.size <= telemetry.MAX_RATE_ENTRIES);
+  assert.ok(telemetry.allow('legit-new-ip'));
+});
+
+test('error codes: restricted characters, Object.prototype names stay plain counters', () => {
+  reset();
+  rejects(base({ event: 'error', data: { code: 'a b' } }), /code/);
+  rejects(base({ event: 'error', data: { code: 'évil' } }), /code/);
+  for (const code of ['constructor', 'toString', 'hasOwnProperty', '__proto__', 'constructor']) {
+    telemetry.record(telemetry.validate(base({ event: 'error', data: { code, message: 'x' } })));
+  }
+  const { errors } = telemetry.stats();
+  assert.deepStrictEqual(errors.map((e) => [e.code, e.count]), [['constructor', 2], ['__proto__', 1], ['hasOwnProperty', 1], ['toString', 1]]);
+  assert.ok(errors.every((e) => e.lastMessage === 'x'));
+  assert.strictEqual(Object.getPrototypeOf(telemetry._state().data.errors), null);
+});
+
+test('free text: bidi overrides and zero-width characters are removed', () => {
+  assert.strictEqual(telemetry.cleanText(' \u202eev\u200bil\u2066\ufeff '), 'evil');
+  const e = telemetry.validate(base({ event: 'probe', data: { target: '2.0.0', ok: false, reason: '\u202eSHA\u200d' } }));
+  assert.strictEqual(e.data.reason, 'SHA');
+});
+
+test('persistence: disk at most every minute, GitHub only every 10 minutes', async () => {
+  reset();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'telemetry-test-'));
+  const saved = [];
+  telemetry.init({ dataDir: dir, secret: 'testtest123', save: async (name, buffer) => saved.push([name, buffer]) });
+  telemetry.record(telemetry.validate(base()));
+  assert.ok(telemetry._state().timer && telemetry._state().githubTimer);
+  assert.ok(telemetry.writeDisk(), 'the disk write happens');
+  assert.ok(fs.existsSync(path.join(dir, 'telemetry.enc')));
+  assert.strictEqual(saved.length, 0, 'no GitHub commit with the disk write');
+  telemetry.record(telemetry.validate(base({ event: 'launch', data: {} })));
+  await telemetry.flush(); // the 10 minute timer (or the website stopping)
+  assert.strictEqual(saved.length, 1);
+  await telemetry.flush();
+  assert.strictEqual(saved.length, 1);
+  assert.ok(telemetry.GITHUB_DELAY >= 10 * 60_000 && telemetry.FLUSH_DELAY <= 60_000);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 (async () => {
   let failed = 0;
   for (const [name, fn] of tests) {

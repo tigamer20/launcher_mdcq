@@ -7,6 +7,9 @@
 #   ATM-Electron-Setup.exe, ATM-Electron.AppImage (+ .sha256)  developer fallback used by the Rust -> Electron bridge
 #   app-update.json + files named by their SHA-256           file update for installed Electron launchers: it
 #                                                            brings src/main/bridge.js, which switches them to Rust
+# Below 2.0.0 (e.g. 1.5.1) a release has NO Rust file: ATM-Setup.exe / ATM-Launcher.AppImage are the Electron NSIS
+# installer / AppImage (as in v1.5.0), plus the ATM-Electron-* copies and app-update.json. No player can reach the
+# Rust launcher through a download before an official 2.0.
 # Installed launchers find it at startup, download it and update themselves.
 #
 # How to trigger it: push to main with a commit message like
@@ -117,20 +120,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # launcher-rs/ comes with the rust-launcher branch. Before 2.0.0 a release without it is still published
-      # (Electron file update only; bridge.js never migrates below 2.0.0). From 2.0.0 it is required.
+      # From 2.0.0 the Rust launcher (launcher-rs/) is required and published. Below 2.0.0 it is never built, even if
+      # launcher-rs/ exists (see the step below).
       - name: Is there a Rust launcher to build?
         id: check
         shell: bash
         env:
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
         run: |
-          if [ -f launcher-rs/Cargo.toml ]; then echo "build=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           if [ "${RELEASE_VERSION%%.*}" -ge 2 ]; then
+            if [ -f launcher-rs/Cargo.toml ]; then echo "build=true" >> "$GITHUB_OUTPUT"; exit 0; fi
             echo "::error::launcher-rs/ is missing: version $RELEASE_VERSION needs the Rust launcher (merge rust-launcher first)"
             exit 1
           fi
-          echo "::warning::launcher-rs/ is missing: release $RELEASE_VERSION is published without the Rust launcher"
+          # Below 2.0.0 no Rust file is published at all: ATM-Setup.exe / ATM-Launcher.AppImage stay the Electron
+          # installer (download page, README links, old ModdedQC "fresh" installer updates), so no player reaches
+          # the Rust launcher before an official 2.0 (the bridge's probe/import/rollback only run from Electron).
+          echo "::notice::release $RELEASE_VERSION < 2.0.0: Electron installer under the download names, no Rust files"
           echo "build=false" >> "$GITHUB_OUTPUT"
 
       - if: steps.check.outputs.build == 'true'
@@ -189,19 +195,38 @@ jobs:
           name: rust-windows
           path: dist-rs/*
 
+      - if: steps.check.outputs.build != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - if: steps.check.outputs.build != 'true'
+        name: Configure the Electron launcher
+        run: node tools/ci-config.js
+        env:
+          SERVER_URL: ${{ vars.SERVER_URL }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          RELEASE_NAME: ${{ needs.version.outputs.name }}
+
       # Keep a named Electron installer in the same release so developers can switch back from Rust.
-      - if: steps.check.outputs.build == 'true'
-        name: Build Electron fallback installer
+      # Below 2.0.0 the same NSIS installer is also published as ATM-Setup.exe, exactly like v1.5.0.
+      - name: Build Electron installer
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
         run: |
           npm ci
-          npx electron-builder --win --publish never --config.nsis.artifactName='ATM-Electron-Setup.${ext}'
+          npx electron-builder --win --x64 --publish never --config.nsis.artifactName='ATM-Electron-Setup.${ext}'
           mkdir -p dist-electron
           cp dist/ATM-Electron-Setup.exe dist-electron/
+          NAMES="ATM-Electron-Setup.exe"
+          if [ "${RELEASE_VERSION%%.*}" -lt 2 ]; then cp dist/ATM-Electron-Setup.exe dist-electron/ATM-Setup.exe; NAMES="$NAMES ATM-Setup.exe"; fi
           cd dist-electron
-          sha256sum ATM-Electron-Setup.exe > ATM-Electron-Setup.exe.sha256
+          for f in $NAMES; do sha256sum "$f" | sed 's/ \*/  /' > "$f.sha256"; done
+          cat *.sha256
 
-      - if: steps.check.outputs.build == 'true'
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: electron-fallback-windows
           path: dist-electron/*
@@ -214,20 +239,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # launcher-rs/ comes with the rust-launcher branch. Before 2.0.0 a release without it is still published
-      # (Electron file update only; bridge.js never migrates below 2.0.0). From 2.0.0 it is required.
+      # From 2.0.0 the Rust launcher (launcher-rs/) is required and published. Below 2.0.0 it is never built, even if
+      # launcher-rs/ exists (see the step below).
       - name: Is there a Rust launcher to build?
         id: check
         shell: bash
         env:
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
         run: |
-          if [ -f launcher-rs/Cargo.toml ]; then echo "build=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           if [ "${RELEASE_VERSION%%.*}" -ge 2 ]; then
+            if [ -f launcher-rs/Cargo.toml ]; then echo "build=true" >> "$GITHUB_OUTPUT"; exit 0; fi
             echo "::error::launcher-rs/ is missing: version $RELEASE_VERSION needs the Rust launcher (merge rust-launcher first)"
             exit 1
           fi
-          echo "::warning::launcher-rs/ is missing: release $RELEASE_VERSION is published without the Rust launcher"
+          # Below 2.0.0 no Rust file is published at all: ATM-Setup.exe / ATM-Launcher.AppImage stay the Electron
+          # installer (download page, README links, old ModdedQC "fresh" installer updates), so no player reaches
+          # the Rust launcher before an official 2.0 (the bridge's probe/import/rollback only run from Electron).
+          echo "::notice::release $RELEASE_VERSION < 2.0.0: Electron installer under the download names, no Rust files"
           echo "build=false" >> "$GITHUB_OUTPUT"
 
       - if: steps.check.outputs.build == 'true'
@@ -288,19 +316,37 @@ jobs:
           name: rust-linux
           path: dist-rs/*
 
+      - if: steps.check.outputs.build != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - if: steps.check.outputs.build != 'true'
+        name: Configure the Electron launcher
+        run: node tools/ci-config.js
+        env:
+          SERVER_URL: ${{ vars.SERVER_URL }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          RELEASE_NAME: ${{ needs.version.outputs.name }}
+
       # The reverse bridge also works on Linux; preserve the Electron AppImage beside the Rust binary.
-      - if: steps.check.outputs.build == 'true'
-        name: Build Electron fallback AppImage
+      # Below 2.0.0 the same AppImage is also published as ATM-Launcher.AppImage, exactly like v1.5.0.
+      - name: Build Electron AppImage
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
         run: |
           npm ci
-          npx electron-builder --linux AppImage --publish never --config.linux.artifactName='ATM-Electron.${ext}'
+          npx electron-builder --linux AppImage --x64 --publish never --config.linux.artifactName='ATM-Electron.${ext}'
           mkdir -p dist-electron
           cp dist/ATM-Electron.AppImage dist-electron/
+          NAMES="ATM-Electron.AppImage"
+          if [ "${RELEASE_VERSION%%.*}" -lt 2 ]; then cp dist/ATM-Electron.AppImage dist-electron/ATM-Launcher.AppImage; NAMES="$NAMES ATM-Launcher.AppImage"; fi
           cd dist-electron
-          sha256sum ATM-Electron.AppImage > ATM-Electron.AppImage.sha256
+          for f in $NAMES; do sha256sum "$f" > "$f.sha256"; done
+          cat *.sha256
 
-      - if: steps.check.outputs.build == 'true'
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: electron-fallback-linux
           path: dist-electron/*
@@ -325,7 +371,15 @@ jobs:
           # Dev versions are pre-releases: launchers only install the latest official release.
           EXTRA=()
           if [ "$PRERELEASE" = "true" ]; then EXTRA=(--prerelease --latest=false); fi
-          # The Rust files are absent only for a pre-2.0.0 release built without launcher-rs/ (see rust-* jobs).
+          # Below 2.0.0 there are no Rust files: ATM-Setup.exe / ATM-Launcher.AppImage come from the Electron build.
+          # From 2.0.0 they are the Rust binaries. Never both (the publish fails if a name is given twice).
+          MAJOR="$(echo "$TAG" | sed -E 's/^v([0-9]+).*/\1/')"
+          if [ "$MAJOR" -lt 2 ] && ls out/rust-* > /dev/null 2>&1; then echo "::error::Rust files in a release below 2.0.0"; exit 1; fi
+          for f in ATM-Setup.exe ATM-Launcher.AppImage; do
+            if [ "$MAJOR" -lt 2 ] && [ ! -f out/electron-fallback-windows/$f ] && [ ! -f out/electron-fallback-linux/$f ]; then
+              echo "::error::$f (Electron installer) is missing from a release below 2.0.0"; exit 1
+            fi
+          done
           RUST=()
           for f in atm-launcher-windows.exe ATM-Setup.exe; do
             if [ -f "out/rust-windows/$f" ]; then RUST+=("out/rust-windows/$f" "out/rust-windows/$f.sha256"); fi
@@ -334,10 +388,10 @@ jobs:
             if [ -f "out/rust-linux/$f" ]; then RUST+=("out/rust-linux/$f" "out/rust-linux/$f.sha256"); fi
           done
           FALLBACK=()
-          for f in ATM-Electron-Setup.exe; do
+          for f in ATM-Electron-Setup.exe ATM-Setup.exe; do
             if [ -f "out/electron-fallback-windows/$f" ]; then FALLBACK+=("out/electron-fallback-windows/$f" "out/electron-fallback-windows/$f.sha256"); fi
           done
-          for f in ATM-Electron.AppImage; do
+          for f in ATM-Electron.AppImage ATM-Launcher.AppImage; do
             if [ -f "out/electron-fallback-linux/$f" ]; then FALLBACK+=("out/electron-fallback-linux/$f" "out/electron-fallback-linux/$f.sha256"); fi
           done
           gh release create "$TAG" out/electron-update/* "${RUST[@]}" "${FALLBACK[@]}" \

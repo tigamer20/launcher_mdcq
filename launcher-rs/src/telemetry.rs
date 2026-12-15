@@ -244,7 +244,8 @@ pub fn build_payload(ctx: &Context, event: &Event) -> Option<Value> {
             ("launch", data)
         }
         Event::Error { code, message } => {
-            let code = limit(code.trim(), 40);
+            // The site accepts [A-Za-z0-9_.:-] only for codes (used as keys in its stats).
+            let code: String = code.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-')).take(40).collect();
             if code.is_empty() {
                 return None;
             }
@@ -432,6 +433,8 @@ mod tests {
         assert_eq!(body["data"]["code"].as_str().unwrap().len(), 40);
         assert_eq!(body["data"]["message"].as_str().unwrap().chars().count(), 200);
         assert!(build_payload(&ctx(), &Event::Error { code: "  ".into(), message: None }).is_none());
+        let odd = build_payload(&ctx(), &Event::Error { code: "a b\u{202e}c/é".into(), message: None }).unwrap();
+        assert_eq!(odd["data"]["code"], "abc");
     }
 
     #[test]

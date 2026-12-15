@@ -6,7 +6,9 @@
 // Optional, to control the Minecraft server (mods or plugins, files, console, whitelist) through paper-agent/:
 //   AGENT_URL=http://my-pc:8765/   AGENT_SECRET=same-as-the-agent
 // Or only AGENT_SECRET: an agent started with CLOUDFLARE_TUNNEL=1 sends its own (changing) address, see agentUrl().
-// Behind a proxy like Render, also set TRUST_PROXY=1 (real visitor IPs for the login protection).
+// Behind a proxy like Render, also set TRUST_PROXY=1 (real visitor IPs for the login protection and the telemetry
+// rate limit). The value is the number of proxies that append to X-Forwarded-For (1 = only Render's; 2 if another
+// proxy such as Cloudflare appends before it). The client-supplied left part of the header is never trusted.
 // Server file editor history on GitHub: GITHUB_TOKEN=... (see admin-panel/github.js).
 //
 // The launcher reads:  /manifest.json  and  /files/...
@@ -37,7 +39,7 @@ const PASSWORD = process.env.ADMIN_PASSWORD;
 const SESSION_HOURS = 12;
 const AGENT_URL_ENV = process.env.AGENT_URL && process.env.AGENT_URL.replace(/\/?$/, '');
 const AGENT_SECRET = process.env.AGENT_SECRET;
-const TRUST_PROXY = process.env.TRUST_PROXY === '1';
+const TRUST_PROXY = Math.max(0, Math.min(5, Number.parseInt(process.env.TRUST_PROXY || '0', 10) || 0));
 const MAX_UPLOAD = 200 * 1024 * 1024;
 
 // Without a valid password the site still starts (the launcher keeps working) but nobody can log in.
@@ -516,7 +518,7 @@ const api = {
     const relative = String(url.searchParams.get('path') || '').replace(/^\/+/, '');
     const content = await readBuffer(req, 1024 * 1024);
     await agent('PUT', `/file?path=${encodeURIComponent(relative)}`, content);
-    if (!github.configured()) return { saved: true, warning: 'Enregistré sur le serveur. GITHUB_TOKEN manquant: pas de commit.' };
+    if (!github.configured()) return { saved: true, warning: 'Enregistré sur le serveur. GITHUB_TOKEN manquant : pas de commit.' };
     try {
       return { saved: true, commit: await github.commitServerFile(relative, content.toString('utf8')) };
     } catch (err) {
@@ -688,9 +690,22 @@ const api = {
   },
 };
 
+/**
+ * The visitor IP: behind TRUST_PROXY trusted proxies, the entry the outermost trusted proxy appended to
+ * X-Forwarded-For (counted from the right). The left entries are whatever the client sent, so never used.
+ */
+function clientIp(req) {
+  if (TRUST_PROXY) {
+    const hops = String(req.headers['x-forwarded-for'] || '').split(',').map((part) => part.trim()).filter(Boolean);
+    const forwarded = hops[hops.length - TRUST_PROXY];
+    if (forwarded) return forwarded;
+  }
+  return req.socket.remoteAddress;
+}
+
 async function handleApi(req, res, url) {
   // Behind Render's proxy every request comes from the proxy: use the visitor IP it forwards.
-  const ip = (TRUST_PROXY && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()) || req.socket.remoteAddress;
+  const ip = clientIp(req);
 
   if (req.method === 'POST' && url.pathname === '/api/login') {
     const fail = failures.get(ip);

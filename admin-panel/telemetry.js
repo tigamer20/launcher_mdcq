@@ -8,7 +8,10 @@
 // - Aggregated: counters per day + the latest state of each install (installId = random UUID made by the launcher).
 //   Kept 90 days, at most MAX_INSTALLS installs (the ones not seen for the longest time are dropped first).
 // - Saved encrypted like the players list and the stats (the admin-data branch is in a public repository, and the
-//   installs list contains Minecraft names), at most one GitHub commit per FLUSH_DELAY.
+//   installs list contains Minecraft names): written to disk at most once per FLUSH_DELAY, committed to GitHub at
+//   most once per GITHUB_DELAY (like stats.js), so a burst of events never spams the admin-data branch.
+// - Abuse bounds: a sender can't create many installs (NEW_INSTALLS_PER_IP per day per IP, NEW_INSTALLS_PER_DAY in
+//   all), so the install table (MAX_INSTALLS, sized for this community) can't be filled or replaced by a flood.
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
@@ -17,11 +20,14 @@ const FILE = 'telemetry.enc';
 const MAX_BODY = 4096;
 const RATE_LIMIT = 60; // requests per minute per IP
 const RATE_WINDOW = 60_000;
-const MAX_RATE_ENTRIES = 50_000; // IPs tracked at the same time (memory bound)
-const FLUSH_DELAY = 60_000; // at most one write (and one GitHub commit) per minute
+const MAX_RATE_ENTRIES = 50_000; // IPs tracked at the same time (memory bound; the oldest are dropped first)
+const FLUSH_DELAY = 60_000; // at most one disk write per minute
+const GITHUB_DELAY = 10 * 60_000; // at most one GitHub commit per 10 minutes
+const NEW_INSTALLS_PER_IP = 10; // new installIds accepted per IP per day (a household, a shared connection)
+const NEW_INSTALLS_PER_DAY = 500; // new installIds accepted per day in all (release day included)
 const KEEP_DAYS = 90;
 const STATS_DAYS = 30;
-const MAX_INSTALLS = 20_000;
+const MAX_INSTALLS = 2_000;
 const MAX_ERROR_CODES_PER_DAY = 100;
 const MAX_ERROR_META = 500;
 const MAX_LIST = 300; // installs in /api/launcher/stats
@@ -47,9 +53,18 @@ function invalid(message) {
   return Object.assign(new Error(message), { status: 400 });
 }
 
+// Error codes come from the public endpoint: they are keys of prototype-free objects ("__proto__", "constructor"...
+// are then plain keys, never Object.prototype members).
+const dict = (from) => Object.assign(Object.create(null), from && typeof from === 'object' ? from : {});
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
-// Control characters removed, then trimmed.
-const cleanText = (value) => value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+// Control characters removed, invisible/bidi formatting characters (zero-width, LRM/RLM, embeddings and overrides,
+// isolates, BOM, soft hyphen) dropped so a value can't pretend to be another one in the admin UI, then trimmed.
+const cleanText = (value) =>
+  value
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+    .replace(/[\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/g, '')
+    .trim();
+const ERROR_CODE = /^[A-Za-z0-9_.:-]{1,40}$/;
 
 // Field rules: each returns the cleaned value or throws. `optional` fields may be missing or null.
 const rules = {
@@ -96,7 +111,14 @@ const DATA_SCHEMA = {
     reason: [rules.text(120, { truncate: true }), false],
   },
   launch: { prepMs: [rules.int(0, 3_600_000), false], solo: [rules.bool(), false] },
-  error: { code: [rules.text(40), true], message: [rules.text(200, { truncate: true }), false] },
+  error: {
+    code: [(value, name) => {
+      const code = rules.text(40)(value, name);
+      if (!ERROR_CODE.test(code)) throw invalid(`${name} : lettres, chiffres et _ . : - seulement`);
+      return code;
+    }, true],
+    message: [rules.text(200, { truncate: true }), false],
+  },
 };
 
 /** Checks a telemetry body. Returns the cleaned event, or throws an error with status 400. */
@@ -144,30 +166,55 @@ function validate(body) {
 
 const rateSalt = crypto.randomBytes(16);
 let rates = new Map(); // hash(ip) -> { count, until }
+let newInstalls = new Map(); // hash(ip) -> { count, until }: new installIds per IP per day
+let newToday = { day: null, count: 0 }; // new installIds today, all IPs together
 let now = () => Date.now();
+
+const ipHash = (ip) => crypto.createHash('sha256').update(rateSalt).update(String(ip || '')).digest('base64');
+
+/**
+ * Counts one hit for `id` in `map` (fixed window), returns the new count. Bounded memory: when the map is full,
+ * expired entries go first, then the oldest ones (a flood from many IPs then only pushes out other flood entries,
+ * it never makes the limit refuse every new IP).
+ */
+function hit(map, id, windowMs, t) {
+  let entry = map.get(id);
+  if (!entry || entry.until <= t) {
+    map.delete(id);
+    if (map.size >= MAX_RATE_ENTRIES) {
+      for (const [k, value] of map) if (value.until <= t) map.delete(k);
+      for (const k of map.keys()) {
+        if (map.size < MAX_RATE_ENTRIES) break;
+        map.delete(k);
+      }
+    }
+    entry = { count: 0, until: t + windowMs };
+    map.set(id, entry);
+  }
+  entry.count += 1;
+  return entry.count;
+}
 
 /** True when this IP may send one more event now (counts it). */
 function allow(ip) {
-  const t = now();
-  const id = crypto.createHash('sha256').update(rateSalt).update(String(ip || '')).digest('base64');
-  let entry = rates.get(id);
-  if (!entry || entry.until <= t) {
-    if (!entry && rates.size >= MAX_RATE_ENTRIES) {
-      for (const [key, value] of rates) if (value.until <= t) rates.delete(key);
-      // Still full (a flood from many IPs): refuse new IPs instead of growing without limit.
-      if (rates.size >= MAX_RATE_ENTRIES) return false;
-    }
-    entry = { count: 0, until: t + RATE_WINDOW };
-    rates.set(id, entry);
-  }
-  entry.count += 1;
-  return entry.count <= RATE_LIMIT;
+  return hit(rates, ipHash(ip), RATE_WINDOW, now()) <= RATE_LIMIT;
 }
 
-// Expired entries are also removed regularly, so the map never keeps an IP longer than needed.
+/** True when this IP may add one more install today (counts it), within the daily total too. */
+function allowNewInstall(ip) {
+  const t = now();
+  const today = dayKey(t);
+  if (newToday.day !== today) newToday = { day: today, count: 0 };
+  if (newToday.count >= NEW_INSTALLS_PER_DAY) return false;
+  if (hit(newInstalls, ipHash(ip), DAY, t) > NEW_INSTALLS_PER_IP) return false;
+  newToday.count += 1;
+  return true;
+}
+
+// Expired entries are also removed regularly, so the maps never keep an IP longer than needed.
 setInterval(() => {
   const t = now();
-  for (const [key, value] of rates) if (value.until <= t) rates.delete(key);
+  for (const map of [rates, newInstalls]) for (const [k, value] of map) if (value.until <= t) map.delete(k);
 }, RATE_WINDOW).unref();
 
 // ---------------------------------------------------------------------------
@@ -180,9 +227,12 @@ let key = null;
 let persist = null;
 let timer = null;
 let dirty = false;
+let githubTimer = null;
+let githubDirty = false;
+
 
 function empty() {
-  return { since: new Date(now()).toISOString(), days: {}, installs: {}, errors: {} };
+  return { since: new Date(now()).toISOString(), days: {}, installs: {}, errors: dict() };
 }
 
 // The installs, in least-recently-seen-first order (a Map keeps insertion order: an update moves to the end).
@@ -193,7 +243,7 @@ const dayKey = (time) => new Date(time).toISOString().slice(0, 10);
 function emptyDay() {
   return {
     starts: 0, launches: 0, errors: 0, probes: 0, migrations: 0, active: 0,
-    errorCodes: {},
+    errorCodes: dict(),
     startup: { sum: 0, count: 0, hist: [] },
     prep: { sum: 0, count: 0, hist: [] },
   };
@@ -348,7 +398,7 @@ function stats() {
   const prep = merge('prep');
 
   // Errors: top 20 codes over 30 days
-  const errorCounts = {};
+  const errorCounts = dict();
   for (const [, d] of days) for (const [code, count] of Object.entries(d.errorCodes)) errorCounts[code] = (errorCounts[code] || 0) + count;
   const errors = Object.entries(errorCounts)
     .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
@@ -456,7 +506,14 @@ function snapshot() {
 function load(json) {
   const parsed = JSON.parse(json);
   data = { ...empty(), ...parsed, installs: {} };
-  for (const [day, value] of Object.entries(data.days)) data.days[day] = { ...emptyDay(), ...value };
+  data.days = dict(parsed.days);
+  data.errors = dict();
+  for (const [code, meta] of Object.entries(parsed.errors || {})) if (ERROR_CODE.test(code) && meta) data.errors[code] = meta;
+  for (const [day, value] of Object.entries(data.days)) {
+    const codes = dict();
+    for (const [code, count] of Object.entries(value?.errorCodes || {})) if (ERROR_CODE.test(code) && Number.isFinite(count)) codes[code] = count;
+    data.days[day] = { ...emptyDay(), ...value, errorCodes: codes };
+  }
   const entries = Object.entries(parsed.installs || {})
     .filter(([id, install]) => UUID_V4.test(id) && install && typeof install.lastSeen === 'string')
     .sort((a, b) => Date.parse(a[1].lastSeen) - Date.parse(b[1].lastSeen));
@@ -483,28 +540,50 @@ function init({ dataDir, secret, save }) {
 
 function changed() {
   dirty = true;
+  githubDirty = true;
   if (!timer) {
-    timer = setTimeout(() => flush().catch(() => {}), FLUSH_DELAY);
+    timer = setTimeout(() => writeDisk(), FLUSH_DELAY);
     timer.unref?.();
+  }
+  if (!githubTimer && persist) {
+    githubTimer = setTimeout(() => flush().catch(() => {}), GITHUB_DELAY);
+    githubTimer.unref?.();
   }
 }
 
-/** Writes the pending changes now (also called when the website stops). */
-async function flush() {
+/** Writes the pending changes to the data folder (no GitHub commit). Returns the written buffer, or null. */
+function writeDisk() {
   clearTimeout(timer);
   timer = null;
-  if (!dirty) return;
+  if (!dirty) return null;
   dirty = false;
   purge();
-  if (!key || !file) return;
+  if (!key || !file) return null;
   const buffer = encrypt(snapshot());
   try {
     fs.writeFileSync(file, buffer);
   } catch (err) {
     console.error(`Télémétrie non enregistrée : ${err.message}`);
+    return null;
+  }
+  return buffer;
+}
+
+/** Writes the pending changes now, to disk and to GitHub (every GITHUB_DELAY, and when the website stops). */
+async function flush() {
+  clearTimeout(githubTimer);
+  githubTimer = null;
+  const pushed = githubDirty;
+  githubDirty = false;
+  writeDisk();
+  if (!pushed || !persist || !key || !file) return;
+  let buffer;
+  try {
+    buffer = fs.readFileSync(file);
+  } catch {
     return;
   }
-  if (persist) await persist(FILE, buffer).catch((err) => console.error(`Télémétrie non sauvegardée sur GitHub : ${err.message}`));
+  await persist(FILE, buffer).catch((err) => console.error(`Télémétrie non sauvegardée sur GitHub : ${err.message}`));
 }
 
 // The day changes even without events: purge old data once a day.
@@ -548,24 +627,32 @@ async function receive(req, ip) {
   } catch {
     throw httpError(400, 'JSON invalide');
   }
-  record(validate(parsed));
+  const event = validate(parsed);
+  if (!installs.has(event.installId) && !allowNewInstall(ip)) throw httpError(429, 'Trop de nouvelles installations');
+  record(event);
 }
 
 // For the tests only: a fake clock and a clean state.
 function _reset({ clock } = {}) {
   now = clock || (() => Date.now());
   rates = new Map();
+  newInstalls = new Map();
+  newToday = { day: null, count: 0 };
   installs = new Map();
   data = empty();
   clearTimeout(timer);
   timer = null;
   dirty = false;
+  clearTimeout(githubTimer);
+  githubTimer = null;
+  githubDirty = false;
   file = null;
   key = null;
   persist = null;
 }
 
 module.exports = {
-  init, receive, validate, allow, record, stats, purge, flush, readBody, FILE, MAX_BODY, MAX_INSTALLS, RATE_LIMIT,
-  _reset, _state: () => ({ installs, data, dirty, timer: Boolean(timer) }),
+  init, receive, validate, allow, allowNewInstall, record, stats, purge, flush, writeDisk, readBody, cleanText, FILE,
+  MAX_BODY, MAX_INSTALLS, RATE_LIMIT, NEW_INSTALLS_PER_IP, NEW_INSTALLS_PER_DAY, MAX_RATE_ENTRIES, FLUSH_DELAY, GITHUB_DELAY,
+  _reset, _state: () => ({ installs, data, dirty, githubDirty, timer: Boolean(timer), githubTimer: Boolean(githubTimer), rates, newInstalls }),
 };
