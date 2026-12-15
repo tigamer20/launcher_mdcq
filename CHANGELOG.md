@@ -1,5 +1,14 @@
 # Notes de version
 
+## v2.0.0-dev (bêta)
+
+### Launcher
+- **Nouveau launcher réécrit de zéro en Rust** : plus rapide et plus léger. La mise à jour se fait toute seule à la prochaine ouverture, sans rien réinstaller (compte, réglages et modpack sont gardés).
+- **Nouveau look** : une photo de la communauté en plein écran à l'accueil, un seul grand bouton qui s'adapte (installer, mettre à jour, jouer), et les onglets Nouvelles, Photos et Moi.
+- **Animation de bienvenue** à la première ouverture : le harfang des neiges fait renaître le launcher, puis tu choisis « Faire le tour des nouveautés » ou « Non merci ».
+- Visite guidée des nouveautés, rejouable dans l'onglet Moi.
+- Section développeur : rejouer l'animation et bouton « Revenir à Electron ».
+
 ## v1.5.0
 
 ### Launcher
