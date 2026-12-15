@@ -253,7 +253,9 @@ function record(event) {
     case 'migration':
       day.migrations += 1;
       install.migration = { outcome: d.outcome, step: d.step || null, reason: d.reason || null, target: d.target, at };
-      if (d.outcome !== 'success') install.wasElectron = true; // a failed/rolled back migration runs Electron
+      // Every migration starts from Electron: a failed/rolled back one is reported by Electron, a successful one by
+      // the Rust launcher right after the swap (its first event can be this one: 2.0.0-dev testers had no telemetry).
+      install.wasElectron = true;
       break;
     case 'error': {
       day.errors += 1;

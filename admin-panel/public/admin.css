@@ -554,7 +554,7 @@ dialog.sheet[open] { animation: pop 0.2s var(--ease); }
 .dur strong { font-size: 20px; font-variant-numeric: tabular-nums; }
 .mono { font-family: var(--mono); font-size: 12.5px; }
 .lx-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
-.lx-filters select { min-width: 0; padding-left: 10px; }
+.lx-filters select { min-width: 0; padding-left: 10px; padding-right: 26px; background-position: calc(100% - 14px) 50%, calc(100% - 9px) 50%; text-overflow: ellipsis; }
 .lx-filters .search { grid-column: 1 / -1; }
 .lx-more { display: flex; justify-content: center; margin-top: 10px; }
 .lx-empty .ic.big { color: var(--mint); }

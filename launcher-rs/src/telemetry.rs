@@ -261,7 +261,9 @@ pub fn build_payload(ctx: &Context, event: &Event) -> Option<Value> {
     }
     body.insert("launcher".into(), json!("rust"));
     body.insert("version".into(), json!(ctx.version));
-    body.insert("channel".into(), json!(if ctx.beta { "beta" } else { "official" }));
+    // Same rule as the Electron launcher: a pre-release build ("2.0.0-dev") or the beta turned on.
+    let beta = ctx.beta || ctx.version.contains('-');
+    body.insert("channel".into(), json!(if beta { "beta" } else { "official" }));
     body.insert("os".into(), json!(os()));
     body.insert("osVersion".into(), json!(limit(ctx.os_version.trim(), 64)));
     body.insert("arch".into(), json!(limit(ctx.arch.trim(), 16)));
@@ -395,6 +397,10 @@ mod tests {
         assert!(body.get("player").is_none());
         c.player = Some("a_name_that_is_far_too_long".into());
         assert!(build_payload(&c, &Event::Start { startup_ms: None }).unwrap().get("player").is_none());
+        let mut c = ctx();
+        c.version = "2.0.0-dev".into();
+        let body = build_payload(&c, &Event::Start { startup_ms: None }).unwrap();
+        assert_eq!(body["channel"], "beta", "a pre-release build is on the beta channel");
     }
 
     #[test]

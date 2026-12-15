@@ -2564,4 +2564,8 @@ function renderInstallRows() {
 
 // ---------- Start ----------
 
-showApp().catch(showLogin);
+// Signed in already? Asked first so a signed-out visit does not log a 401 in the console.
+fetch('/api/session')
+  .then((res) => res.json())
+  .then((session) => (session.loggedIn ? showApp() : showLogin()))
+  .catch(showLogin);

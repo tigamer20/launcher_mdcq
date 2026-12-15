@@ -837,6 +837,7 @@ test('telemetry.buildPayload: contract shape for every event', () => {
     osVersion: '10.0.22631', arch: 'x64', event: 'start', data: { startupMs: 1235 },
   });
   assert.equal(telemetry.buildPayload({ ...BASE, version: '2.0.0-dev', platform: 'linux' }, 'start', {}).channel, 'beta');
+  assert.equal(telemetry.buildPayload({ ...BASE, beta: true }, 'start', {}).channel, 'beta'); // beta turned on, official build
   assert.equal(telemetry.buildPayload({ ...BASE, platform: 'darwin' }, 'start', {}).os, 'macos');
   assert.equal(telemetry.buildPayload({ ...BASE, platform: 'freebsd' }, 'start', {}), null);
   assert.equal('player' in telemetry.buildPayload({ ...BASE, player: 'bad name!' }, 'start', {}), false);

@@ -114,8 +114,12 @@ function validatePayload(body) {
   return { ok: true };
 }
 
-/** "official" or "beta" (beta builds are named "1.3.2-dev"). */
-const channelOf = (version) => (String(version).includes('-') ? 'beta' : 'official');
+/**
+ * "official" or "beta": beta when the build is a pre-release ("1.3.2-dev") or the player turned the beta on.
+ * Same rule as the Rust launcher (launcher-rs/src/telemetry.rs).
+ */
+const channelOf = (version, betaEnabled = false) =>
+  String(version).includes('-') || betaEnabled === true ? 'beta' : 'official';
 
 /**
  * Builds one event. base = { installId, player?, launcher, version, platform?, osVersion?, arch? }.
@@ -128,7 +132,7 @@ function buildPayload(base, event, data) {
     ...(player ? { player } : {}),
     launcher: base.launcher || 'electron',
     version: String(base.version || '').replace(/^v/, ''),
-    channel: channelOf(base.version),
+    channel: channelOf(base.version, base.beta),
     os: OS_NAMES[base.platform || process.platform] || '',
     osVersion: String(base.osVersion ?? os.release()).trim().slice(0, 64),
     arch: String(base.arch ?? process.arch).trim().slice(0, 16),
@@ -198,6 +202,13 @@ let retryTimer = null;
  * Nothing is sent before this, nor when the website's address is unknown.
  */
 function configure({ serverUrl, version, loadSettings, saveSettings, getPlayer = () => null, fetchImpl = null }) {
+  const isBeta = () => {
+    try {
+      return loadSettings()?.beta?.enabled === true;
+    } catch {
+      return false;
+    }
+  };
   try {
     const endpoint = endpointOf(serverUrl);
     if (!endpoint) {
@@ -205,7 +216,7 @@ function configure({ serverUrl, version, loadSettings, saveSettings, getPlayer =
       return;
     }
     const installId = ensureInstallId(loadSettings(), saveSettings);
-    config = { endpoint, base: { installId, launcher: 'electron', version }, getPlayer, fetchImpl };
+    config = { endpoint, base: { installId, launcher: 'electron', version }, getPlayer, isBeta, fetchImpl };
   } catch {
     config = null;
   }
@@ -256,7 +267,7 @@ function track(event, data = {}) {
     } catch {
       // not signed in
     }
-    const payload = buildPayload({ ...config.base, player }, event, data);
+    const payload = buildPayload({ ...config.base, player, beta: config.isBeta?.() === true }, event, data);
     if (!payload) return Promise.resolve();
     return remember(
       postOnce(payload).then((result) => {

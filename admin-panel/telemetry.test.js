@@ -233,6 +233,14 @@ test('empty stats are well formed', () => {
   assert.deepStrictEqual(s.installs, []);
 });
 
+test('funnel: a Rust install whose first event is its migration report counts as migrated', () => {
+  reset();
+  telemetry.record(telemetry.validate(base({ launcher: 'rust', version: '2.0.0-dev', channel: 'beta', event: 'migration', data: { target: '2.0.0-dev', outcome: 'success' } })));
+  const m = telemetry.stats().migration;
+  assert.strictEqual(m.electron, 1);
+  assert.strictEqual(m.migrated, 1);
+});
+
 test('P90 from the histogram', () => {
   reset();
   for (let i = 1; i <= 100; i += 1) telemetry.record(telemetry.validate(base({ installId: id(i), data: { startupMs: i * 100 } })));

@@ -332,6 +332,7 @@ const TYPES = {
   '.js': 'text/javascript; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.json': 'application/json; charset=utf-8',
+  '.ttf': 'font/ttf',
 };
 
 function sendImage(res, image, cache) {
@@ -799,6 +800,9 @@ async function handleApi(req, res, url) {
     }
     return sendJson(res, 200, { valid });
   }
+
+  // Public: lets the admin page know on load whether it is signed in, without a 401 in the browser console.
+  if (req.method === 'GET' && url.pathname === '/api/session') return sendJson(res, 200, { loggedIn: Boolean(getSession(req)) });
 
   const session = getSession(req);
   if (!session) throw httpError(401, 'Connexion requise');
