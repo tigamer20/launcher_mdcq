@@ -341,8 +341,6 @@ pub(crate) mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
-    static CONTROL: Mutex<()> = Mutex::new(());
-
     /// Tests that download take this: it serializes them (control:: is global, so a test that pauses or cancels
     /// would otherwise disturb the others) and starts a fresh installation (control::begin), ended on drop.
     pub(crate) fn control_guard() -> impl Drop {
@@ -352,7 +350,7 @@ pub(crate) mod tests {
                 crate::control::end();
             }
         }
-        let guard = CONTROL.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = crate::control::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::control::begin();
         Guard(guard)
     }

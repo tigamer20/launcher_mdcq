@@ -44,6 +44,9 @@ pub struct LauncherApp {
     snow: SnowField,
 }
 
+/// Time (s) at which the rebirth animation reaches its final title card.
+const REBIRTH_END_CARD: f64 = 10.0;
+
 #[derive(Clone, Copy, PartialEq)]
 enum Tab { Home, News, Photos, Me }
 #[derive(Clone, Copy)]
@@ -337,11 +340,16 @@ impl eframe::App for LauncherApp {
                     ui.painter().image(self.rebirth_frames[frame].id(), image_rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
                     ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(egui::pos2(image_rect.left(), image_rect.bottom() - 78.0), egui::vec2(rect.width(), 70.0))), |ui| {
                         ui.vertical_centered(|ui| {
-                            if t >= 10.0 { ui.label(egui::RichText::new("Bienvenue dans le nouveau launcher").size(24.0).strong().color(egui::Color32::WHITE)); }
-                            ui.horizontal(|ui| {
-                                if ui.button("Passer").clicked() { self.intro = Some(Intro::Tutorial(0)); }
-                                if ui.add_enabled(t >= 10.0, egui::Button::new("Faire le tour")).clicked() { self.intro = Some(Intro::Tutorial(0)); }
-                            });
+                            // The end card never closes by itself: the player chooses between the tour and "Non merci".
+                            if t >= REBIRTH_END_CARD {
+                                ui.label(egui::RichText::new("Bienvenue dans le nouveau launcher").size(24.0).strong().color(egui::Color32::WHITE));
+                                ui.horizontal(|ui| {
+                                    if ui.button("Faire le tour des nouveautés").clicked() { self.intro = Some(Intro::Tutorial(0)); }
+                                    if ui.button("Non merci").clicked() { self.finish_intro(); }
+                                });
+                            } else if ui.button("Passer l’animation").clicked() {
+                                self.rebirth_started = Some(ctx.input(|i| i.time) - REBIRTH_END_CARD);
+                            }
                         });
                     });
                 });
