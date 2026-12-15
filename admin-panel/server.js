@@ -26,6 +26,7 @@ const stats = require('./stats');
 const editor = require('./modpack-editor');
 const accounts = require('./accounts');
 const gallery = require('./gallery');
+const telemetry = require('./telemetry');
 
 const PORT = Number(process.env.PORT) || 8080;
 const LOCAL_DATA_DIR = path.join(__dirname, 'data');
@@ -294,6 +295,7 @@ const PERMISSION_RULES = [
   [/^\/api\/players(\/|$)/, 'players'],
   [/^\/api\/stats(\/|$)/, 'players'],
   [/^\/api\/accounts$/, 'accounts'],
+  [/^\/api\/launcher\/stats$/, 'launcher'],
 ];
 const statsIds = new Map(); // session ids of the stats reports already counted (see /api/stats/report)
 const permissionFor = (pathname) => PERMISSION_RULES.find(([pattern]) => pattern.test(pathname))?.[1] || null;
@@ -743,6 +745,13 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { ok: true });
   }
 
+  // Public: anonymous launcher telemetry (strict schema, JSON only, 4 KB, rate limited per IP, see telemetry.js).
+  if (req.method === 'POST' && url.pathname === '/api/launcher/telemetry') {
+    await telemetry.receive(req, ip);
+    res.writeHead(204, { 'Cache-Control': 'no-store' });
+    return res.end();
+  }
+
   // The agent sends its address (signed with AGENT_SECRET): see receiveAgentUrl().
   if (req.method === 'POST' && url.pathname === '/api/agent/url') return sendJson(res, 200, await receiveAgentUrl(req));
 
@@ -829,6 +838,8 @@ async function handleApi(req, res, url) {
   if (req.method === 'GET' && url.pathname === '/api/players') return sendJson(res, 200, players.list());
   // Stats tab: play time, deaths, advancements (see stats.js)
   if (req.method === 'GET' && url.pathname === '/api/stats') return sendJson(res, 200, stats.list());
+  // Launcher tab: aggregated launcher telemetry (see telemetry.js)
+  if (req.method === 'GET' && url.pathname === '/api/launcher/stats') return sendJson(res, 200, telemetry.stats());
   if (req.method === 'POST' && url.pathname === '/api/stats/reset') {
     stats.reset();
     return sendJson(res, 200, stats.list());
@@ -930,6 +941,11 @@ async function start() {
     secret: process.env.DATA_KEY || (PASSWORD_OK ? PASSWORD : null),
     save: storage.configured() ? (relative, buffer) => storage.saveFile(relative, buffer) : null,
   });
+  telemetry.init({
+    dataDir: DATA_DIR,
+    secret: process.env.DATA_KEY || (PASSWORD_OK ? PASSWORD : null),
+    save: storage.configured() ? (relative, buffer) => storage.saveFile(relative, buffer) : null,
+  });
   // Stats tab: who is online, every minute (play time). Never overlaps: a slow server skips a turn.
   let polling = false;
   setInterval(async () => {
@@ -959,7 +975,7 @@ async function start() {
     save: storage.configured() ? (relative, buffer) => storage.saveFile(relative, buffer) : null,
   });
   // Render stops the website when it sleeps or redeploys: save the latest players on GitHub first.
-  process.once('SIGTERM', () => Promise.allSettled([players.flush(), stats.flush()]).finally(() => process.exit(0)));
+  process.once('SIGTERM', () => Promise.allSettled([players.flush(), stats.flush(), telemetry.flush()]).finally(() => process.exit(0)));
   // Old versions stored the beta key in clear text: keep only its hash.
   const pack = readPack();
   // News written before authors existed get an id (their author stays unknown), so editing them keeps it that way.
