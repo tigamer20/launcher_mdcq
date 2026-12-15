@@ -123,6 +123,8 @@ pub struct ServerManifest {
     /// Everything in the admin website's files/ folder (see lenient_server_files).
     #[serde(deserialize_with = "lenient_server_files")]
     pub files: Vec<ServerFile>,
+    /// Special themes the admin website turned on (crate::themes::Enabled has the defaults).
+    pub themes: crate::themes::Enabled,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -387,6 +389,19 @@ mod tests {
         assert_eq!(p.version.as_deref(), Some("2"));
         assert!(p.modpack_hidden);
         assert!(p.files.is_empty());
+    }
+
+    #[test]
+    fn server_manifest_themes() {
+        use crate::themes::Theme;
+        let p: ServerManifest = serde_json::from_str("{}").unwrap();
+        assert_eq!(p.themes.list(), vec![Theme::Winter]);
+        let p: ServerManifest = serde_json::from_str(r#"{ "themes": null }"#).unwrap();
+        assert_eq!(p.themes.list(), vec![Theme::Winter]);
+        let p: ServerManifest = serde_json::from_str(r#"{ "themes": { "winter": false, "halloween": true, "easter": "x", "moon": true } }"#).unwrap();
+        assert_eq!(p.themes.list(), vec![Theme::Halloween]);
+        assert!(!p.extra.contains_key("themes"));
+        assert_eq!(ServerManifest::default().themes.list(), vec![Theme::Winter]);
     }
 
     #[test]

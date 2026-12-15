@@ -2,8 +2,8 @@
 mod rebirth;
 mod intro;
 mod theme;
+mod themes;
 mod views;
-mod winter;
 
 use crate::{config, pack::ServerManifest, status::{self, PingOptions, ServerStatus}, sync};
 use eframe::egui;
@@ -62,7 +62,11 @@ pub struct LauncherApp {
     intro: Option<Intro>,
     rebirth_started: Option<f64>,
     rebirth: intro::RebirthState,
-    snow: winter::SnowField,
+    snow: themes::winter::SnowField,
+    /// The other special themes (themes/seasonal.rs).
+    fx: themes::seasonal::Field,
+    /// Areas the theme layer leaves empty this frame (the home title).
+    theme_exclude: Vec<egui::Rect>,
     /// Screen rectangles of the parts the tutorial points at.
     anchors: HashMap<&'static str, egui::Rect>,
     /// When the first manifest answer (or error) arrived: the launcher is "loaded".
@@ -99,6 +103,7 @@ const CAROUSEL_FADE: f64 = 1.2;
 impl LauncherApp {
     pub fn new(ctx: &egui::Context) -> Self {
         theme::install(ctx);
+        themes::detect_reduced_motion();
         let (events, sender) = start_worker();
         let settings = crate::settings::load();
         let beta_key = settings.get("beta").and_then(|v| v.get("key")).and_then(serde_json::Value::as_str).unwrap_or("").to_string();
@@ -119,7 +124,7 @@ impl LauncherApp {
             state: State::default(), events, sender, tab: Tab::Home, settings, beta_key, discord, in_game: false, job: Job::None,
             account, login: None, login_error: None, installed: None, photos: HashMap::new(), loading_photos: HashSet::new(),
             carousel: Carousel::default(), viewer: None, intro, rebirth_started: None, rebirth: Default::default(),
-            snow: winter::SnowField::default(), anchors: HashMap::new(), loaded_at: None, started_at: None,
+            snow: Default::default(), fx: Default::default(), theme_exclude: Vec::new(), anchors: HashMap::new(), loaded_at: None, started_at: None,
         }
     }
 

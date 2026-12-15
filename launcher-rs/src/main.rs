@@ -25,6 +25,7 @@ mod settings;
 mod status;
 mod sync;
 mod telemetry;
+mod themes;
 mod unzip;
 mod updater;
 
