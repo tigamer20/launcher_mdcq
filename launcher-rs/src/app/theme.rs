@@ -83,6 +83,12 @@ pub fn install(ctx: &egui::Context) {
             w.weak_bg_fill = fill;
             w.bg_stroke = Stroke::new(1.0, LINE);
         }
+        // Hover feedback: lighter surface, visible outline, 1 px growth and a hand cursor (secondary/danger buttons
+        // take their fill from these visuals; the green primary keeps its fill and gets the outline and growth).
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgba_premultiplied(70, 70, 70, 70));
+        v.widgets.hovered.expansion = 1.0;
+        v.widgets.active.bg_stroke = Stroke::new(1.0, Color32::from_rgba_premultiplied(90, 90, 90, 90));
+        v.interact_cursor = Some(egui::CursorIcon::PointingHand);
         v.widgets.inactive.fg_stroke = Stroke::new(1.0, SOFT);
         v.widgets.hovered.fg_stroke = Stroke::new(1.0, INK);
         v.widgets.active.fg_stroke = Stroke::new(1.0, INK);
@@ -224,13 +230,14 @@ pub fn kicker(text: &str) -> egui::RichText {
     egui::RichText::new(text.to_uppercase()).font(font(12.0, Weight::Semi)).color(MINT).extra_letter_spacing(1.6)
 }
 
-/// Primary (green) and secondary buttons for forms.
+/// Primary (green) and secondary buttons for forms. No `.fill()` on secondary/danger: egui's fill override
+/// disables the hover colour (that was why the Paramètres buttons did not react to the mouse).
 pub fn primary(text: &str) -> egui::Button<'static> {
     egui::Button::new(egui::RichText::new(text.to_string()).font(font(14.0, Weight::Semi)).color(GO_INK)).fill(GO).corner_radius(CornerRadius::same(10))
 }
 pub fn secondary(text: &str) -> egui::Button<'static> {
-    egui::Button::new(egui::RichText::new(text.to_string()).font(font(14.0, Weight::Medium)).color(INK)).fill(S2).corner_radius(CornerRadius::same(10))
+    egui::Button::new(egui::RichText::new(text.to_string()).font(font(14.0, Weight::Medium)).color(INK)).corner_radius(CornerRadius::same(10))
 }
 pub fn danger(text: &str) -> egui::Button<'static> {
-    egui::Button::new(egui::RichText::new(text.to_string()).font(font(14.0, Weight::Medium)).color(RED)).fill(S2).corner_radius(CornerRadius::same(10))
+    egui::Button::new(egui::RichText::new(text.to_string()).font(font(14.0, Weight::Medium)).color(RED)).corner_radius(CornerRadius::same(10))
 }
