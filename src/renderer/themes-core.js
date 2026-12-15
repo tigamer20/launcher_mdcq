@@ -31,6 +31,7 @@
   const IMAGE = /^theme-assets\/[0-9a-f]{64}\.(png|webp|jpg)$/;
   const MAX_LAYERS = 8;
   const MAX_COLORS = 6;
+  const MAX_CUSTOM = 50;
 
   const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
   const num = (v, min, max, fallback) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback);
@@ -47,7 +48,7 @@
         if (!PARTICLE_KINDS.includes(raw.kind)) return null;
         if (raw.kind === 'image' && !(typeof raw.image === 'string' && IMAGE.test(raw.image))) return null;
         const size = Array.isArray(raw.size) ? raw.size : [];
-        let lo = num(size[0], 2, 96, 8), hi = num(size[1], 2, 96, Math.max(lo, 16));
+        let lo = num(size[0], 2, 96, 6), hi = num(size[1], 2, 96, Math.max(lo, 12));
         if (lo > hi) [lo, hi] = [hi, lo];
         const layer = {
           type: 'particles',
@@ -58,20 +59,20 @@
           speed: num(raw.speed, 0, 3, 1),
           wind: num(raw.wind, -1, 1, 0),
           direction: oneOf(raw.direction, DIRECTIONS, 'down'),
-          spin: bool(raw.spin, true),
-          sway: num(raw.sway, 0, 1, 0.5),
+          spin: bool(raw.spin, false),
+          sway: num(raw.sway, 0, 1, 0.3),
           opacity: num(raw.opacity, 0.05, 1, 1),
         };
         if (raw.kind === 'image') {
           layer.image = raw.image;
-          if (typeof raw.emoji === 'string' && raw.emoji.length <= 16) layer.emoji = raw.emoji; // admin UI only
+          if (typeof raw.emoji === 'string' && raw.emoji.length <= 8) layer.emoji = raw.emoji; // admin UI only
         }
         return layer;
       }
       case 'garland':
         return { type: 'garland', colors: colors(raw.colors) };
       case 'fog':
-        return { type: 'fog', color: color(raw.color) || '#9a7fd1', opacity: num(raw.opacity, 0.05, 1, 0.4) };
+        return { type: 'fog', color: color(raw.color) || '#ffffff', opacity: num(raw.opacity, 0.05, 1, 0.4) };
       case 'glow':
         return { type: 'glow', corner: oneOf(raw.corner, CORNERS, 'top-right'), color: color(raw.color) || '#ffd27a', rays: bool(raw.rays, false) };
       case 'moon':
@@ -112,6 +113,7 @@
     const seen = new Set(KEYS);
     for (const item of Array.isArray(src.custom) ? src.custom : []) {
       const theme = sanitizeCustom(item);
+      if (custom.length >= MAX_CUSTOM) break;
       if (!theme || seen.has(theme.id)) continue;
       seen.add(theme.id);
       custom.push(theme);

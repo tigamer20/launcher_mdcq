@@ -52,6 +52,7 @@ test('custom themes: invalid, duplicate or built-in ids dropped', () => {
   assert.deepEqual(ids([{ id: 'c-ok' }, { id: 'c-ok' }, { id: 'winter' }, { id: 'c-' }, { id: 'C-UP' }, { id: 'x-abc' }, { id: 'c-a_b' }, { id: `c-${'a'.repeat(41)}` }, { id: `c-${'a'.repeat(40)}` }, { id: 3 }, null, 'c-str', { id: 'c-saint-jean-2' }]),
     ['c-ok', `c-${'a'.repeat(40)}`, 'c-saint-jean-2']);
   assert.deepEqual(core.sanitizeThemes({ custom: 'nope' }).custom, []);
+  assert.equal(core.sanitizeThemes({ custom: Array.from({ length: 60 }, (_, i) => ({ id: `c-t${i}` })) }).custom.length, 50);
 });
 
 test('custom theme fields: clamped or defaulted', () => {
@@ -76,12 +77,13 @@ test('particle layers: clamped, defaults, unknown kinds dropped', () => {
     { type: 'particles', kind: 'leaves', count: 12.4, size: [10, 30], speed: 2.5, wind: -0.5, direction: 'left', spin: false, sway: 0.2, opacity: 0.5 },
   ] }] }).custom[0].layers;
   assert.deepEqual(layers, [
-    { type: 'particles', kind: 'confetti', colors: ['#2f6fdb', '#ffffff', '#000000', '#111111', '#222222', '#333333'], count: 300, size: [2, 96], speed: 0, wind: 1, direction: 'down', spin: true, sway: 1, opacity: 0.05 },
-    { type: 'particles', kind: 'snow', colors: [], count: 80, size: [8, 16], speed: 1, wind: 0, direction: 'down', spin: true, sway: 0.5, opacity: 1 },
+    { type: 'particles', kind: 'confetti', colors: ['#2f6fdb', '#ffffff', '#000000', '#111111', '#222222', '#333333'], count: 300, size: [2, 96], speed: 0, wind: 1, direction: 'down', spin: false, sway: 1, opacity: 0.05 },
+    { type: 'particles', kind: 'snow', colors: [], count: 80, size: [6, 12], speed: 1, wind: 0, direction: 'down', spin: false, sway: 0.3, opacity: 1 },
     { type: 'particles', kind: 'leaves', colors: [], count: 12, size: [10, 30], speed: 2.5, wind: -0.5, direction: 'left', spin: false, sway: 0.2, opacity: 0.5 },
   ]);
   for (const kind of core.PARTICLE_KINDS.filter((k) => k !== 'image')) {
     assert.equal(core.sanitizeLayer({ type: 'particles', kind }).kind, kind);
+    assert.deepEqual(core.sanitizeLayer({ type: 'particles', kind, size: [30, 10] }).size, [10, 30]);
   }
 });
 
@@ -89,6 +91,8 @@ test('image layers: only theme-assets/<sha256>.<png|webp|jpg>', () => {
   const ok = (image) => core.sanitizeLayer({ type: 'particles', kind: 'image', image, emoji: '🎃' });
   for (const ext of ['png', 'webp', 'jpg']) assert.equal(ok(img(ext)).image, img(ext));
   assert.equal(ok(img()).emoji, '🎃');
+  assert.equal(core.sanitizeLayer({ type: 'particles', kind: 'image', image: img(), emoji: '🎃🎃🎃🎃🎃' }).emoji, undefined); // > 8 chars
+  assert.equal(core.sanitizeLayer({ type: 'particles', kind: 'confetti', emoji: '🎃' }).emoji, undefined); // image layers only
   for (const bad of [undefined, '', img('gif'), img('jpeg'), `theme-assets/${'A'.repeat(64)}.png`, `theme-assets/${'a'.repeat(63)}.png`, `/theme-assets/${HASH}.png`,
     `files/${HASH}.png`, `theme-assets/../${HASH}.png`, `https://evil.example/theme-assets/${HASH}.png`, `theme-assets/${HASH}.png?x=1`, `theme-assets/${HASH}.png\n`]) {
     assert.equal(ok(bad), null, String(bad));
@@ -99,7 +103,7 @@ test('overlay layers: defaults and clamping, unknown types dropped, at most 8 la
   assert.deepEqual(core.sanitizeLayer({ type: 'garland', colors: ['#2f6fdb', 'nope'] }), { type: 'garland', colors: ['#2f6fdb'] });
   assert.deepEqual(core.sanitizeLayer({ type: 'garland' }), { type: 'garland', colors: [] });
   assert.deepEqual(core.sanitizeLayer({ type: 'fog', color: '#2F6FDB', opacity: 7 }), { type: 'fog', color: '#2f6fdb', opacity: 1 });
-  assert.deepEqual(core.sanitizeLayer({ type: 'fog' }), { type: 'fog', color: '#9a7fd1', opacity: 0.4 });
+  assert.deepEqual(core.sanitizeLayer({ type: 'fog' }), { type: 'fog', color: '#ffffff', opacity: 0.4 });
   assert.deepEqual(core.sanitizeLayer({ type: 'glow', corner: 'top-left', color: '#ffd27a', rays: true }), { type: 'glow', corner: 'top-left', color: '#ffd27a', rays: true });
   assert.deepEqual(core.sanitizeLayer({ type: 'glow', corner: 'bottom', rays: 1 }), { type: 'glow', corner: 'top-right', color: '#ffd27a', rays: false });
   assert.deepEqual(core.sanitizeLayer({ type: 'moon', size: 4 }), { type: 'moon' });
