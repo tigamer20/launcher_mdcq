@@ -10,7 +10,7 @@
   "autoConnect": true,
   "maintenance": {
     "enabled": true,
-    "message": "Testing du serveur en cours! De retour sous peu!"
+    "message": "Maintenance du launcher"
   },
   "syncDirs": [],
   "keepPlayerChanges": [
