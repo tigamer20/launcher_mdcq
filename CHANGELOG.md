@@ -1,5 +1,16 @@
 # Notes de version
 
+## v2.0.2-dev (bêta)
+
+### Site admin
+- **Thèmes gérés entièrement depuis le site admin** : une seule liste de tous les thèmes dans l'ordre de priorité (glisser-déposer ou flèches ▲▼). Plusieurs thèmes peuvent être activés : les launchers affichent le premier activé de la liste.
+- **Thèmes personnalisés** : couleurs d'accent et de fond, jusqu'à 8 effets (neige, pétales, feuilles, confettis, œufs, étoiles, lucioles, chauves-souris, braises, guirlande, brume, soleil, lune, aurore) avec quantité, taille, vitesse, vent, direction, rotation et opacité, tes propres images et des emojis, avec un aperçu en direct. « Dupliquer » part du look d'un thème intégré.
+
+### Launcher
+- Les thèmes sont maintenant choisis par l'équipe sur le site admin. Dans Paramètres, un seul interrupteur « Effets visuels » permet de les désactiver.
+- Les thèmes personnalisés du site admin s'affichent dans le launcher.
+- Les boutons réagissent maintenant au survol de la souris.
+
 ## v2.0.1-dev (bêta)
 
 ### Site admin
