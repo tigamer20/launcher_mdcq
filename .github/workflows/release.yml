@@ -106,6 +106,9 @@ jobs:
       - name: Bridge tests (Electron -> Rust migration)
         run: node tools/test-bridge.js
 
+      - name: Special theme tests (admin toggles, player choice)
+        run: node tools/test-themes.js
+
       - name: Files for file-by-file updates (installed launchers only download what changed)
         run: node tools/build-app-update.js
 

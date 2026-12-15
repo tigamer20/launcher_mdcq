@@ -11,8 +11,9 @@
   </head>
   <body>
     <!-- Background carousel (Paramètres > Fond du launcher): two layers that fade into each other -->
-    <!-- Style spécial hiver (winter.js): night sky with an aurora and snowy hills behind everything, frost in the
-         corners, and one canvas over the window for the snow (it never takes clicks) -->
+    <!-- Thème spécial Hiver (winter.js): night sky with an aurora and snowy hills behind everything, frost in the
+         corners, and one canvas over the window for the snow (it never takes clicks). The other special themes
+         (seasons.js) draw on the same canvas. -->
     <div class="winter-sky" aria-hidden="true">
       <div class="winter-aurora"><i></i><i></i><i></i></div>
       <svg class="winter-hills" viewBox="0 0 1000 150" preserveAspectRatio="none">
@@ -219,12 +220,12 @@
           <input type="file" id="photo-file" accept="image/jpeg,image/png,image/webp" hidden />
         </div>
       </div>
-      <div class="field">
-        <span>Style du launcher</span>
-        <div class="choice" id="style-choice">
-          <button type="button" data-style="base">Style de base</button>
-          <button type="button" data-style="winter">Style spécial hiver</button>
-        </div>
+      <!-- Thème spécial: the themes turned on from the admin website (pack.themes), see themes-core.js -->
+      <div class="field" id="special-theme-field">
+        <span>Thème spécial</span>
+        <small class="muted-text" id="special-theme-none" hidden>Aucun thème spécial en ce moment</small>
+        <div class="choice wrap" id="special-theme-choice"></div>
+        <small class="muted-text" id="special-theme-hint"></small>
         <div class="winter-effects" id="winter-effects">
           <label class="check"><input type="checkbox" data-effect="snow" /> Neige qui tombe</label>
           <label class="check"><input type="checkbox" data-effect="physics" /> Physique de la neige</label>
@@ -233,11 +234,11 @@
           <label class="check"><input type="checkbox" data-effect="aurora" /> Aurore boréale</label>
           <label class="check"><input type="checkbox" data-effect="frost" /> Givre sur les bords</label>
           <label class="check"><input type="checkbox" data-effect="gold" /> Flocons dorés</label>
-          <label class="winter-amount">Quantité de neige
-            <input type="range" id="snow-amount" min="0" max="2" step="1" />
-            <output id="snow-amount-label">Normale</output>
-          </label>
         </div>
+        <label class="winter-amount" id="theme-amount"><span id="snow-amount-title">Quantité de neige</span>
+          <input type="range" id="snow-amount" min="0" max="2" step="1" />
+          <output id="snow-amount-label">Normale</output>
+        </label>
       </div>
       <div class="field" id="theme-field">
         <span>Couleurs du launcher</span>
@@ -321,7 +322,9 @@
 
     <div id="toast" class="toast" hidden></div>
 
+    <script src="themes-core.js"></script>
     <script src="winter.js"></script>
+    <script src="seasons.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

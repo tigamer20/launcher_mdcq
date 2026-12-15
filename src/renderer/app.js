@@ -11,6 +11,7 @@ const state = {
   updateAvailable: false, // a newer modpack version is active on the website: INSTALLER again
   modpackPublished: false,
   settings: {},
+  themes: window.themesCore.sanitizeThemes(), // special themes turned on from the admin website (pack.themes)
 };
 const STEPS = ['java', 'neoforge', 'minecraft', 'modpack', 'files'];
 
@@ -345,6 +346,12 @@ async function loadPack() {
   $('maintenance-message').textContent = pack.maintenance?.message || '';
   renderNews(pack.news);
   setGallery(pack.gallery || []);
+  // Special themes turned on or off from the admin website: applied right away
+  const themes = window.themesCore.sanitizeThemes(pack.themes);
+  if (JSON.stringify(themes) !== JSON.stringify(state.themes)) {
+    state.themes = themes;
+    renderSpecialTheme();
+  }
   if (!state.busy) resetStatus();
   refreshButtons();
 }
@@ -383,7 +390,7 @@ async function init() {
   applyTheme(state.settings.theme);
   renderThemes();
   renderBackgroundChoice();
-  renderWinter();
+  renderSpecialTheme();
   updateRamLabel();
   refreshButtons();
 
@@ -619,7 +626,7 @@ $('btn-leave-beta').onclick = async () => {
 
 window.launcher.onGameStarted(() => {
   setStatus('Bon jeu! Minecraft est lancé.', 1);
-  window.winter.pause(true); // the snow stops while the game runs
+  window.themes.pause(true); // the special theme stops while the game runs
 });
 
 // An admin logged this account out (✕ in the website's "Joueurs" tab).
@@ -654,7 +661,7 @@ $('btn-update-later').onclick = () => {
 };
 
 window.launcher.onGameClosed((error) => {
-  window.winter.pause(false);
+  window.themes.pause(false);
   state.busy = false;
   refreshButtons();
   resetStatus();
@@ -814,15 +821,17 @@ $('photo-file').onchange = async (event) => {
   }
 };
 
-// ---------- Style spécial hiver (winter.js) ----------
+// ---------- Thème spécial (themes-core.js, winter.js, seasons.js) ----------
+// The admin website turns themes on (pack.themes); the player picks Automatique, one of them or Aucun.
 
 const AURORE = { name: 'Aurore', accent: '#4fe3c1', accent2: '#9b8cff' }; // unlocked with 5 gold flakes
 const SNOW_AMOUNTS = ['Faible', 'Normale', 'Beaucoup'];
+const { LABELS: THEME_LABELS } = window.themesCore;
 
 function winterSettings() {
   const w = state.settings.winter || {};
   return {
-    style: w.style === 'base' ? 'base' : 'winter',
+    style: w.style === 'base' ? 'base' : 'winter', // only read by older launchers now (see specialTheme)
     effects: { snow: true, physics: true, pile: true, wind: true, aurora: true, frost: true, gold: true, ...w.effects },
     amount: Number.isInteger(w.amount) ? w.amount : 1,
     gold: w.gold || 0,
@@ -832,22 +841,53 @@ function winterSettings() {
 function saveWinter(changes) {
   state.settings.winter = { ...winterSettings(), ...changes };
   window.launcher.saveSettings({ winter: state.settings.winter });
-  renderWinter();
+  renderSpecialTheme();
 }
 
-function renderWinter() {
+function saveSpecialTheme(choice) {
+  state.settings.specialTheme = choice;
+  // older launchers only know the winter style: keep it in step
+  state.settings.winter = { ...winterSettings(), style: choice === 'none' ? 'base' : 'winter' };
+  window.launcher.saveSettings({ specialTheme: choice, winter: state.settings.winter });
+  renderSpecialTheme();
+}
+
+function themeButton(value, label, active) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.dataset.theme = value;
+  button.textContent = label;
+  button.classList.toggle('active', active);
+  button.onclick = () => saveSpecialTheme(value);
+  return button;
+}
+
+// Applies the theme the player sees, and refreshes the Paramètres section (also after each pack refresh).
+function renderSpecialTheme() {
+  const choice = window.themesCore.playerChoice(state.settings);
+  const active = window.themesCore.resolveTheme(state.themes, choice);
   const w = winterSettings();
-  window.winter.configure(w);
-  document.querySelectorAll('#style-choice button').forEach((b) => b.classList.toggle('active', b.dataset.style === w.style));
-  $('winter-effects').hidden = w.style !== 'winter';
+  window.themes.configure({ theme: active, effects: w.effects, amount: w.amount });
+
+  const enabled = window.themesCore.KEYS.filter((key) => state.themes[key]);
+  const shown = choice === 'none' || enabled.includes(choice) ? choice : 'auto'; // a theme turned off falls back to auto
+  $('special-theme-none').hidden = enabled.length > 0;
+  $('special-theme-choice').hidden = !enabled.length;
+  $('special-theme-choice').replaceChildren(
+    themeButton('auto', 'Automatique', shown === 'auto'),
+    ...enabled.map((key) => themeButton(key, THEME_LABELS[key], shown === key)),
+    themeButton('none', 'Aucun', shown === 'none'),
+  );
+  $('special-theme-hint').textContent = shown === 'auto' && active ? `En ce moment : ${THEME_LABELS[active]}` : '';
+  $('special-theme-hint').hidden = !$('special-theme-hint').textContent;
+  $('winter-effects').hidden = active !== 'winter';
   document.querySelectorAll('#winter-effects [data-effect]').forEach((box) => (box.checked = w.effects[box.dataset.effect]));
+  $('theme-amount').hidden = !active;
+  $('snow-amount-title').textContent = active === 'winter' || active === 'christmas' ? 'Quantité de neige' : "Quantité d'effets";
   $('snow-amount').value = String(w.amount);
   $('snow-amount-label').textContent = SNOW_AMOUNTS[w.amount] || SNOW_AMOUNTS[1];
 }
 
-document.querySelectorAll('#style-choice button').forEach((button) => {
-  button.onclick = () => saveWinter({ style: button.dataset.style });
-});
 document.querySelectorAll('#winter-effects [data-effect]').forEach((box) => {
   box.onchange = () => saveWinter({ effects: { ...winterSettings().effects, [box.dataset.effect]: box.checked } });
 });

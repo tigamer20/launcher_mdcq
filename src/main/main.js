@@ -8,6 +8,7 @@ const files = require('./sync');
 const { pingServer } = require('./status');
 const minecraft = require('./minecraft');
 const modpack = require('./modpack');
+const themesCore = require('../renderer/themes-core');
 const { describe } = require('./progress');
 const updater = require('./updater');
 const legacy = require('./legacy');
@@ -51,10 +52,15 @@ function loadSettings() {
   // All the Mods 10 needs a lot of memory: 8 Go when the PC has 16 Go or more, 6 Go otherwise.
   const ramMb = os.totalmem() >= 15 * 1024 ** 3 ? 8192 : 6144;
   const defaults = { ramMb, hideOnLaunch: false, discordStatus: true, maximized: false, devTab: false, beta: { enabled: false, key: '' }, declinedBeta: null, liveSeen: null, background: 'carousel', backgroundChosen: false,
-    // Style spécial hiver: on by default in this edition, every effect can be turned off in Paramètres
-    winter: { style: 'winter', effects: { snow: true, physics: true, pile: true, wind: true, aurora: true, frost: true, gold: true }, amount: 1, gold: 0 } };
+    // Thème spécial Hiver: its effects can each be turned off in Paramètres
+    winter: { style: 'winter', effects: { snow: true, physics: true, pile: true, wind: true, aurora: true, frost: true, gold: true }, amount: 1, gold: 0 },
+    // Thème spécial: 'auto' (the one the admin turned on), 'none' or a theme key (see renderer/themes-core.js)
+    specialTheme: 'auto' };
   try {
-    const saved = { ...defaults, ...JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) };
+    const raw = JSON.parse(fs.readFileSync(settingsFile(), 'utf8'));
+    const saved = { ...defaults, ...raw };
+    // Before special themes there was only "Style spécial hiver": a player who chose "Style de base" keeps no special theme.
+    saved.specialTheme = themesCore.playerChoice(raw);
     // The photo carousel is the default background. Before 1.3.1 every save also wrote background: 'default', so
     // only a background the player picked in Paramètres (backgroundChosen) is kept.
     if (!saved.backgroundChosen) saved.background = 'carousel';
@@ -229,6 +235,7 @@ ipcMain.handle('pack', async () => {
       minecraft: pack.versionId,
       serverStatus: server,
       maintenance: pack.maintenance?.enabled ? pack.maintenance : null,
+      themes: themesCore.sanitizeThemes(pack.themes), // special themes the admin turned on
       gallery: Array.isArray(pack.gallery) ? pack.gallery.filter((p) => PHOTO_FILE.test(p.file)).map((p) => p.file) : [],
       live: pack.live?.enabled ? { kind: pack.live.kind, by: pack.live.by || '', message: pack.live.message || '', since: pack.live.since } : null,
       modpackHidden: Boolean(pack.modpackHidden), // hidden from the admin website

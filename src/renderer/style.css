@@ -1261,7 +1261,7 @@ dialog.live-warning[open] {
   border-top: 1px solid var(--border);
 }
 
-/* ---------- Style spécial hiver (winter.js) ---------- */
+/* ---------- Thème spécial Hiver (winter.js) ---------- */
 .winter-sky,
 .winter-frost {
   display: none;
@@ -1458,6 +1458,108 @@ dialog.gold-unlocked[open] {
   clip-path: polygon(50% 0, 61% 35%, 98% 35%, 68% 57%, 79% 91%, 50% 70%, 21% 91%, 32% 57%, 2% 35%, 39% 35%);
   filter: drop-shadow(0 0 10px #ffb35c);
 }
+
+/* ---------- Other special themes (seasons.js): a tint behind everything and their own JOUER ----------
+   Only while the theme is on (body.theme-*): the player's colour palette comes back as soon as it is off. */
+.choice.wrap {
+  flex-wrap: wrap;
+}
+
+.choice.wrap button {
+  flex: 1 0 auto;
+}
+
+body.theme-christmas {
+  background:
+    radial-gradient(circle at 15% 20%, rgba(214, 48, 60, 0.28), transparent 45%),
+    radial-gradient(circle at 85% 90%, rgba(40, 160, 90, 0.22), transparent 42%),
+    #0e1113;
+}
+
+body.theme-easter {
+  background:
+    radial-gradient(circle at 15% 20%, rgba(255, 170, 210, 0.22), transparent 45%),
+    radial-gradient(circle at 60% 10%, rgba(190, 170, 255, 0.14), transparent 40%),
+    radial-gradient(circle at 85% 90%, rgba(150, 230, 190, 0.18), transparent 42%),
+    #15121c;
+}
+
+body.theme-spring {
+  background:
+    radial-gradient(circle at 15% 20%, rgba(255, 160, 200, 0.26), transparent 45%),
+    radial-gradient(circle at 85% 90%, rgba(120, 210, 140, 0.18), transparent 42%),
+    #111416;
+}
+
+body.theme-summer {
+  background:
+    radial-gradient(circle at 95% 0%, rgba(255, 170, 60, 0.3), transparent 50%),
+    radial-gradient(circle at 10% 95%, rgba(255, 210, 90, 0.14), transparent 40%),
+    #15110c;
+}
+
+body.theme-fall {
+  background:
+    radial-gradient(circle at 15% 20%, rgba(230, 110, 40, 0.26), transparent 45%),
+    radial-gradient(circle at 85% 90%, rgba(180, 50, 30, 0.22), transparent 42%),
+    #14100d;
+}
+
+body.theme-halloween {
+  background:
+    radial-gradient(circle at 15% 20%, rgba(130, 60, 200, 0.32), transparent 45%),
+    radial-gradient(circle at 85% 95%, rgba(255, 120, 30, 0.2), transparent 42%),
+    #0e0a14;
+}
+
+body.theme-christmas .play:not(.install) {
+  color: #fff;
+  border: 1px solid rgba(255, 214, 120, 0.55);
+  background: linear-gradient(135deg, #e5484d, #b3202c);
+  box-shadow: 0 10px 30px rgba(229, 72, 77, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+body.theme-christmas .play-arrow { background: linear-gradient(135deg, #c7343c, #8f1823); }
+body.theme-christmas .progress-bar:not(.indeterminate) { background: linear-gradient(90deg, #3ddc84, #e5484d); }
+
+body.theme-easter .play:not(.install) {
+  color: #2a1840;
+  background: linear-gradient(135deg, #ffb8d2, #b9a6ff);
+  box-shadow: 0 10px 30px rgba(200, 170, 255, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+body.theme-easter .play-arrow { color: #2a1840; background: linear-gradient(135deg, #d9c6ff, #a993f5); }
+body.theme-easter .progress-bar:not(.indeterminate) { background: linear-gradient(90deg, #ffb8d2, #c3f0d6, #b9a6ff); }
+
+body.theme-spring .play:not(.install) {
+  color: #fff;
+  background: linear-gradient(135deg, #ff9ec4, #e0628f);
+  box-shadow: 0 10px 30px rgba(240, 120, 170, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.4);
+}
+body.theme-spring .play-arrow { background: linear-gradient(135deg, #7fcf8e, #4c9f61); }
+body.theme-spring .progress-bar:not(.indeterminate) { background: linear-gradient(90deg, #7fcf8e, #ff9ec4); }
+
+body.theme-summer .play:not(.install) {
+  color: #3a1d00;
+  background: linear-gradient(135deg, #ffd45e, #ff8a3d);
+  box-shadow: 0 10px 30px rgba(255, 160, 60, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.5);
+}
+body.theme-summer .play-arrow { color: #3a1d00; background: linear-gradient(135deg, #ffbf4d, #f07a2d); }
+body.theme-summer .progress-bar:not(.indeterminate) { background: linear-gradient(90deg, #ff8a3d, #ffd45e); }
+
+body.theme-fall .play:not(.install) {
+  color: #fff;
+  background: linear-gradient(135deg, #f08d3c, #c2412b);
+  box-shadow: 0 10px 30px rgba(220, 100, 40, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+body.theme-fall .play-arrow { background: linear-gradient(135deg, #b4552a, #7e3317); }
+body.theme-fall .progress-bar:not(.indeterminate) { background: linear-gradient(90deg, #c2412b, #e6a634); }
+
+body.theme-halloween .play:not(.install) {
+  color: #1d0a00;
+  background: linear-gradient(135deg, #ffa046, #e2641b);
+  box-shadow: 0 10px 30px rgba(140, 70, 220, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.4);
+}
+body.theme-halloween .play-arrow { color: #fff; background: linear-gradient(135deg, #7d3fc4, #4c2385); }
+body.theme-halloween .progress-bar:not(.indeterminate) { background: linear-gradient(90deg, #7d3fc4, #ffa046); }
 
 @media (prefers-reduced-motion: reduce) {
   .winter-aurora i,
