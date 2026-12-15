@@ -1,192 +1,301 @@
 <!doctype html>
-<html lang="fr" translate="no">
+<html lang="fr-CA" translate="no">
   <head>
     <meta charset="utf-8" />
     <meta name="google" content="notranslate" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b0c0f" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https://mc-heads.net; style-src 'self'; script-src 'self'" />
     <title>All the Mod · Admin</title>
     <link rel="icon" href="logo.svg" />
+    <link rel="preload" href="fonts/Outfit-500.ttf" as="font" type="font/ttf" crossorigin />
     <link rel="stylesheet" href="admin.css" />
   </head>
   <body>
+    <!-- Icon sprite (used with <svg><use href="#i-..."/></svg>) -->
+    <svg class="sprite" aria-hidden="true" focusable="false">
+      <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v9.5h13V10"/><path d="M10 19.5v-5h4v5"/></symbol>
+      <symbol id="i-rocket" viewBox="0 0 24 24"><path d="M14 4c3.5 0 6 2.5 6 6-1.5 3-4.5 6-8 7.5L6.5 12C8 8.5 11 5.5 14 4z"/><circle cx="14.5" cy="9.5" r="1.6"/><path d="M6.5 12 4 12.5 3 16l3.5-1M12 17.5l-.5 2.5L8 21l1-3.5"/></symbol>
+      <symbol id="i-server" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="6.5" rx="1.8"/><rect x="4" y="13.5" width="16" height="6.5" rx="1.8"/><path d="M8 7.25h.01M8 16.75h.01"/></symbol>
+      <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.2"/><path d="M3 19.5c.6-3.3 3-5 6-5s5.4 1.7 6 5"/><path d="M15.5 5.5a3 3 0 0 1 0 6M17.5 14.5c2 .6 3.2 2.3 3.5 5"/></symbol>
+      <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 4v16h16"/><path d="M8 15l3.5-4 3 2.5L19 8"/></symbol>
+      <symbol id="i-box" viewBox="0 0 24 24"><path d="M12 3 20 7.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/></symbol>
+      <symbol id="i-puzzle" viewBox="0 0 24 24"><path d="M10 4.5a2 2 0 1 1 4 0V6h4v4h-1.5a2 2 0 1 0 0 4H18v4h-4v-1.5a2 2 0 1 0-4 0V18H6v-4h1.5a2 2 0 1 0 0-4H6V6h4z"/></symbol>
+      <symbol id="i-code" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M10 12.5 8 14.5l2 2M14 12.5l2 2-2 2"/></symbol>
+      <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="m7 9.5 3 2.5-3 2.5M12.5 15h4.5"/></symbol>
+      <symbol id="i-news" viewBox="0 0 24 24"><path d="M5 5h11v14H6a1 1 0 0 1-1-1z"/><path d="M16 9h3v9a1 1 0 0 1-2 0M8 9h5M8 12.5h5M8 16h3"/></symbol>
+      <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="10" r="1.7"/><path d="m4 17 5-4.5 4 3.5 3-2.5 4 3.5"/></symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></symbol>
+      <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 8.5-8.5M16 7l2.5 2.5M14 9l2 2"/></symbol>
+      <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+      <symbol id="i-logout" viewBox="0 0 24 24"><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4"/><path d="M10 8 6 12l4 4M6 12h10"/></symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12A7.5 7.5 0 1 1 17 6.4"/><path d="M19.5 4v4.5H15"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+      <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V4M7.5 8.5 12 4l4.5 4.5"/><path d="M4.5 15v3.5a1.5 1.5 0 0 0 1.5 1.5h12a1.5 1.5 0 0 0 1.5-1.5V15"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+      <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 21 19.5H3z"/><path d="M12 10v4.5M12 17h.01"/></symbol>
+      <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8h.01"/></symbol>
+      <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/></symbol>
+      <symbol id="i-dots" viewBox="0 0 24 24"><path d="M6 12h.01M12 12h.01M18 12h.01"/></symbol>
+    </svg>
+
     <!-- Login -->
     <section id="login-view" class="login-view" hidden>
-      <form id="login-form" class="card login-card">
-        <img src="logo.svg" alt="" class="login-logo" />
-        <h1>All the Mod · Admin</h1>
-        <p class="muted">Gère le launcher et le serveur Minecraft</p>
-        <input id="username" placeholder="Nom d'utilisateur" autocomplete="username" autocapitalize="off" spellcheck="false" />
-        <input type="password" id="password" placeholder="Mot de passe" autocomplete="current-password" required />
-        <button class="primary" type="submit">Se connecter</button>
-        <p id="login-error" class="error" hidden></p>
+      <form id="login-form" class="login-card" novalidate>
+        <img src="logo.svg" alt="" class="login-logo" width="64" height="64" />
+        <h1>All the Mod <span class="accent">Admin</span></h1>
+        <p class="muted">Gère le launcher et le serveur Minecraft.</p>
+        <label class="field">
+          <span>Nom d'utilisateur</span>
+          <input id="username" placeholder="admin (laisser vide pour le propriétaire)" autocomplete="username" autocapitalize="off" spellcheck="false" />
+        </label>
+        <label class="field">
+          <span>Mot de passe</span>
+          <input type="password" id="password" placeholder="••••••••" autocomplete="current-password" required />
+        </label>
+        <button class="btn primary block" type="submit" id="btn-login">Se connecter</button>
+        <p id="login-error" class="error" role="alert" hidden></p>
       </form>
     </section>
 
     <!-- Admin app -->
     <div id="app-view" class="app" hidden>
-      <aside class="sidebar">
-        <div class="brand"><img src="logo.svg" alt="" /> All the Mod <span>Admin</span></div>
+      <a class="skip-link" href="#main">Aller au contenu</a>
+
+      <!-- Phone top bar -->
+      <header class="topbar">
+        <button class="icon-btn" id="btn-drawer" type="button" aria-label="Ouvrir le menu" aria-controls="sidebar" aria-expanded="false">
+          <svg class="ic"><use href="#i-menu" /></svg>
+        </button>
+        <img src="logo.svg" alt="" width="26" height="26" />
+        <strong id="topbar-title">Tableau de bord</strong>
+        <span class="topbar-status" id="topbar-status" aria-hidden="true"></span>
+      </header>
+
+      <aside class="sidebar" id="sidebar" aria-label="Navigation">
+        <div class="brand">
+          <img src="logo.svg" alt="" width="32" height="32" />
+          <div><strong>All the Mod</strong><span>Admin</span></div>
+          <button class="icon-btn drawer-close" id="btn-drawer-close" type="button" aria-label="Fermer le menu">
+            <svg class="ic"><use href="#i-close" /></svg>
+          </button>
+        </div>
         <nav>
-          <button class="nav active" data-tab="dashboard">Tableau de bord</button>
-          <button class="nav" data-tab="server" data-perm="server">Serveur</button>
-          <button class="nav" data-tab="players" data-perm="players">Joueurs</button>
-          <button class="nav" data-tab="stats" data-perm="players">Stats</button>
-          <button class="nav" data-tab="modpack" data-perm="modpack">Modpack</button>
-          <button class="nav" data-tab="plugins" data-perm="plugins" id="nav-addons">Mods du serveur</button>
-          <button class="nav" data-tab="editor" data-perm="serverFiles">Fichiers du serveur</button>
-          <button class="nav" data-tab="console" data-perm="console">Console</button>
-          <button class="nav" data-tab="news" data-perm="news">Nouvelles</button>
-          <button class="nav" data-tab="gallery" data-perm="gallery">Photos</button>
-          <button class="nav" data-tab="files" data-perm="files">Fichiers joueurs</button>
-          <button class="nav" data-tab="accounts" data-perm="accounts">Comptes</button>
+          <p class="nav-group">Général</p>
+          <button class="nav active" data-tab="dashboard" type="button"><svg class="ic"><use href="#i-home" /></svg><span>Tableau de bord</span></button>
+          <button class="nav" data-tab="launcher" data-perm="launcher" type="button"><svg class="ic"><use href="#i-rocket" /></svg><span>Launcher</span><span class="nav-new">Nouveau</span></button>
+
+          <p class="nav-group">Serveur</p>
+          <button class="nav" data-tab="server" data-perm="server" type="button"><svg class="ic"><use href="#i-server" /></svg><span>Serveur</span></button>
+          <button class="nav" data-tab="plugins" data-perm="plugins" id="nav-addons" type="button"><svg class="ic"><use href="#i-puzzle" /></svg><span id="nav-addons-label">Mods du serveur</span></button>
+          <button class="nav" data-tab="editor" data-perm="serverFiles" type="button"><svg class="ic"><use href="#i-code" /></svg><span>Fichiers du serveur</span></button>
+          <button class="nav" data-tab="console" data-perm="console" type="button"><svg class="ic"><use href="#i-terminal" /></svg><span>Console</span></button>
+
+          <p class="nav-group">Joueurs</p>
+          <button class="nav" data-tab="players" data-perm="players" type="button"><svg class="ic"><use href="#i-users" /></svg><span>Joueurs</span></button>
+          <button class="nav" data-tab="stats" data-perm="players" type="button"><svg class="ic"><use href="#i-chart" /></svg><span>Stats</span></button>
+
+          <p class="nav-group">Contenu</p>
+          <button class="nav" data-tab="modpack" data-perm="modpack" type="button"><svg class="ic"><use href="#i-box" /></svg><span>Modpack</span></button>
+          <button class="nav" data-tab="news" data-perm="news" type="button"><svg class="ic"><use href="#i-news" /></svg><span>Nouvelles</span></button>
+          <button class="nav" data-tab="gallery" data-perm="gallery" type="button"><svg class="ic"><use href="#i-image" /></svg><span>Photos</span><span class="nav-count" id="nav-gallery-count" hidden></span></button>
+          <button class="nav" data-tab="files" data-perm="files" type="button"><svg class="ic"><use href="#i-folder" /></svg><span>Fichiers joueurs</span></button>
+
+          <p class="nav-group" data-group="accounts">Administration</p>
+          <button class="nav" data-tab="accounts" data-perm="accounts" type="button"><svg class="ic"><use href="#i-key" /></svg><span>Comptes</span></button>
         </nav>
         <div class="me">
-          <span class="muted">Connecté :</span> <strong id="me-name"></strong>
-          <button id="btn-my-password" class="ghost small" hidden>Changer mon mot de passe</button>
+          <span class="avatar" id="me-avatar" aria-hidden="true"></span>
+          <div class="me-who"><span class="muted">Connecté</span><strong id="me-name"></strong></div>
+          <button id="btn-my-password" class="icon-btn" type="button" hidden aria-label="Changer mon mot de passe" title="Changer mon mot de passe"><svg class="ic"><use href="#i-lock" /></svg></button>
+          <button id="btn-logout" class="icon-btn" type="button" aria-label="Déconnexion" title="Déconnexion"><svg class="ic"><use href="#i-logout" /></svg></button>
         </div>
-        <button id="btn-logout" class="ghost">Déconnexion</button>
       </aside>
+      <div class="scrim" id="scrim" hidden></div>
 
-      <main>
+      <main id="main" tabindex="-1">
         <!-- Dashboard -->
         <section class="tab" id="tab-dashboard">
-          <h1>Tableau de bord</h1>
-          <p class="card agent-error" id="agent-error" hidden></p>
-          <div class="stats">
-            <div class="card stat">
-              <span class="muted">Statut</span>
+          <header class="page-head">
+            <div>
+              <h1>Tableau de bord</h1>
+              <p class="muted">L'état du serveur et les interrupteurs rapides.</p>
+            </div>
+          </header>
+          <p class="callout warn" id="agent-error" hidden></p>
+          <div class="kpis">
+            <div class="kpi">
+              <span class="kpi-label">Statut</span>
               <strong id="stat-status"></strong>
             </div>
-            <div class="card stat">
-              <span class="muted">Joueurs</span>
+            <div class="kpi">
+              <span class="kpi-label">Joueurs</span>
               <strong id="stat-players">-</strong>
             </div>
-            <div class="card stat">
-              <span class="muted">Version du serveur</span>
+            <div class="kpi">
+              <span class="kpi-label">Version du serveur</span>
               <strong id="stat-version">-</strong>
             </div>
-            <div class="card stat">
-              <span class="muted" id="stat-addons-label">Mods du serveur</span>
+            <div class="kpi">
+              <span class="kpi-label" id="stat-addons-label">Mods du serveur</span>
               <strong id="stat-plugins">-</strong>
             </div>
           </div>
-          <p class="card offline-reason" id="offline-reason" hidden></p>
+          <p class="callout bad" id="offline-reason" hidden></p>
           <div class="card" id="players-card" hidden>
-            <span class="muted">En ligne maintenant</span>
+            <h2 class="card-title">En ligne maintenant</h2>
             <div id="players-list" class="chips"></div>
           </div>
 
-          <div class="card maintenance-card" id="maintenance-card">
-            <div class="row between">
-              <div>
-                <h2>Mode maintenance</h2>
-                <p class="muted">Bloque le bouton JOUER dans les launchers<span id="maintenance-rcon"> et active la whitelist du serveur</span>.</p>
+          <div class="grid-2">
+            <div class="card toggle-card" id="maintenance-card">
+              <div class="toggle-head">
+                <div>
+                  <h2>Mode maintenance</h2>
+                  <p class="muted">Bloque le bouton JOUER dans les launchers<span id="maintenance-rcon"> et active la whitelist du serveur</span>.</p>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="maintenance-enabled" aria-label="Mode maintenance" />
+                  <span aria-hidden="true"></span>
+                </label>
               </div>
-              <label class="switch">
-                <input type="checkbox" id="maintenance-enabled" />
-                <span></span>
+              <label class="field">
+                <span>Message affiché aux joueurs</span>
+                <input id="maintenance-message" placeholder="Ex. : Redémarrage du serveur, retour vers 20 h!" />
               </label>
+              <div class="actions">
+                <button id="btn-maintenance" class="btn primary" type="button">Appliquer</button>
+              </div>
             </div>
-            <label class="field">
-              <span>Message affiché aux joueurs</span>
-              <input id="maintenance-message" placeholder="Ex.: Redémarrage du serveur, retour vers 20h!" />
-            </label>
-            <div class="row end">
-              <button id="btn-maintenance" class="primary">Appliquer</button>
-            </div>
-          </div>
 
-          <div class="card maintenance-card live-card" id="live-card">
-            <div class="row between">
-              <div>
-                <h2>Live / enregistrement</h2>
-                <p class="muted">Prévient les joueurs dans le launcher, et dans le chat du jeu si la console est configurée.</p>
+            <div class="card toggle-card live-card" id="live-card">
+              <div class="toggle-head">
+                <div>
+                  <h2>Live / enregistrement</h2>
+                  <p class="muted">Prévient les joueurs dans le launcher, et dans le chat du jeu si la console est configurée.</p>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="live-enabled" aria-label="Live ou enregistrement" />
+                  <span aria-hidden="true"></span>
+                </label>
               </div>
-              <label class="switch">
-                <input type="checkbox" id="live-enabled" />
-                <span></span>
-              </label>
-            </div>
-            <div class="row wrap">
+              <div class="form-row">
+                <label class="field">
+                  <span>Type</span>
+                  <select id="live-kind">
+                    <option value="live">Live</option>
+                    <option value="record">Enregistrement</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Par</span>
+                  <input id="live-by" maxlength="40" />
+                </label>
+              </div>
               <label class="field">
-                <span>Type</span>
-                <select id="live-kind">
-                  <option value="live">Live</option>
-                  <option value="record">Enregistrement</option>
-                </select>
+                <span>Message en plus (facultatif)</span>
+                <input id="live-message" maxlength="300" placeholder="twitch.tv/... jusqu'à 22 h" />
               </label>
-              <label class="field">
-                <span>Par</span>
-                <input id="live-by" maxlength="40" />
-              </label>
-              <label class="field grow">
-                <span>Message en plus (optionnel)</span>
-                <input id="live-message" maxlength="300" placeholder="twitch.tv/... jusqu'à 22h" />
-              </label>
-            </div>
-            <div class="row end">
-              <button id="btn-live" class="primary">Appliquer</button>
+              <div class="actions">
+                <button id="btn-live" class="btn primary" type="button">Appliquer</button>
+              </div>
             </div>
           </div>
         </section>
 
+        <!-- Launcher: anonymous telemetry of the Electron and Rust launchers (GET /api/launcher/stats) -->
+        <section class="tab" id="tab-launcher" hidden>
+          <header class="page-head">
+            <div>
+              <h1>Launcher</h1>
+              <p class="muted">Launchers actifs, versions, test de compatibilité et transfert vers le nouveau launcher. Données anonymes.</p>
+            </div>
+            <div class="head-actions">
+              <span class="muted small" id="lx-updated"></span>
+              <button class="btn ghost" id="btn-lx-refresh" type="button"><svg class="ic"><use href="#i-refresh" /></svg>Actualiser</button>
+            </div>
+          </header>
+          <div id="lx-body"></div>
+        </section>
+
         <!-- Server settings -->
         <section class="tab" id="tab-server" hidden>
-          <h1>Serveur</h1>
-          <form id="server-form" class="card form-grid">
-            <label class="field"><span>Nom affiché</span><input name="packName" required /></label>
-            <label class="field">
-              <span>Saison</span>
-              <input name="season" placeholder="Saison 3" />
-              <small class="muted">Affichée dans le launcher. Une nouvelle saison = un nouveau dossier de jeu propre chez les joueurs.</small>
-            </label>
-            <label class="field"><span>Adresse du serveur</span><input name="host" placeholder="exemple.gl.joinmc.link" /></label>
-            <label class="field"><span>Port</span><input name="port" type="number" min="1" max="65535" /></label>
-            <label class="field">
-              <span>Version de Minecraft</span>
-              <input name="versionId" placeholder="1.21.4" required />
-              <small class="muted">La même version que ton serveur (1.21.1 pour All the Mods 10).</small>
-            </label>
-            <label class="field">
-              <span>Version des fichiers</span>
-              <input name="version" required />
-              <small class="muted">Monte toute seule quand tu changes les fichiers joueurs.</small>
-            </label>
-            <label class="check full"><input type="checkbox" name="autoConnect" /> Connecter les joueurs au serveur automatiquement</label>
-            <label class="field full">
-              <span>Clé bêta</span>
-              <div class="row">
-                <input name="betaKey" autocomplete="off" />
-                <button type="button" id="btn-gen-beta" class="ghost">Générer</button>
-                <button type="button" id="btn-del-beta" class="danger">Supprimer</button>
-              </div>
-              <small class="muted">
+          <header class="page-head">
+            <div>
+              <h1>Serveur</h1>
+              <p class="muted">Ce que les launchers affichent et l'adresse du serveur Minecraft.</p>
+            </div>
+          </header>
+          <form id="server-form" class="stack">
+            <div class="card form-grid">
+              <h2 class="card-title full">Informations</h2>
+              <label class="field"><span>Nom affiché</span><input name="packName" required /></label>
+              <label class="field">
+                <span>Saison</span>
+                <input name="season" placeholder="Saison 3" />
+                <small class="hint">Affichée dans le launcher. Une nouvelle saison = un nouveau dossier de jeu propre chez les joueurs.</small>
+              </label>
+              <label class="field"><span>Adresse du serveur</span><input name="host" placeholder="exemple.gl.joinmc.link" autocapitalize="off" spellcheck="false" /></label>
+              <label class="field"><span>Port</span><input name="port" type="number" inputmode="numeric" min="1" max="65535" /></label>
+              <label class="field">
+                <span>Version de Minecraft</span>
+                <input name="versionId" placeholder="1.21.4" required />
+                <small class="hint">La même version que ton serveur (1.21.1 pour All the Mods 10).</small>
+              </label>
+              <label class="field">
+                <span>Version des fichiers</span>
+                <input name="version" required />
+                <small class="hint">Monte toute seule quand tu changes les fichiers joueurs.</small>
+              </label>
+              <label class="check full"><input type="checkbox" name="autoConnect" /> <span>Connecter les joueurs au serveur automatiquement</span></label>
+            </div>
+            <div class="card">
+              <h2 class="card-title">Clé bêta</h2>
+              <p class="muted">
                 Les joueurs qui l'entrent dans la section développeur du launcher (Ctrl+Shift+D) peuvent recevoir les
                 versions dev. Pour la sécurité, la clé n'est jamais réaffichée après l'enregistrement : copie-la avant.
                 En mettre une nouvelle retire l'accès à l'ancienne.
-              </small>
-            </label>
-            <div class="row end full"><button class="primary" type="submit">Enregistrer</button></div>
+              </p>
+              <div class="input-row">
+                <input name="betaKey" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Clé bêta" />
+                <button type="button" id="btn-copy-beta" class="btn ghost icon-only" aria-label="Copier la clé" title="Copier la clé"><svg class="ic"><use href="#i-copy" /></svg></button>
+              </div>
+              <div class="actions start">
+                <button type="button" id="btn-gen-beta" class="btn ghost">Générer</button>
+                <button type="button" id="btn-del-beta" class="btn danger">Supprimer la clé</button>
+              </div>
+            </div>
+            <div class="sticky-actions"><button class="btn primary" type="submit">Enregistrer</button></div>
           </form>
         </section>
 
         <!-- Modpack: what the launchers install (editor below, or published from a PC) -->
         <section class="tab" id="tab-modpack" hidden>
-          <h1>Modpack</h1>
+          <header class="page-head">
+            <div>
+              <h1>Modpack</h1>
+              <p class="muted">Ce que les launchers installent : version publiée, éditeur et versions sur GitHub.</p>
+            </div>
+          </header>
           <div class="card" id="modpack-current"></div>
           <div class="card" id="modpack-github" hidden>
-            <span class="muted">Versions publiées sur GitHub</span>
+            <h2 class="card-title">Versions publiées sur GitHub</h2>
             <table class="files"><tbody id="modpack-versions"></tbody></table>
           </div>
           <!-- Modpack editor: import a CurseForge export once, then change everything here -->
-          <div class="card" id="ed-setup" hidden>
-            <h2>Éditeur du modpack</h2>
-            <p class="muted" id="ed-setup-text"></p>
+          <div class="callout warn" id="ed-setup" hidden>
+            <strong>Éditeur du modpack</strong>
+            <span id="ed-setup-text"></span>
           </div>
 
           <div class="card ed-import" id="ed-import">
-            <div class="row between wrap">
+            <div class="ed-import-head">
               <div>
                 <h2 id="ed-title">Éditeur du modpack</h2>
                 <p class="muted" id="ed-summary">
@@ -194,17 +303,18 @@
                   <code>mods</code>) : tu pourras ensuite changer les mods et les configurations ici, puis publier.
                 </p>
               </div>
-              <div class="row">
-                <button type="button" class="ghost" id="btn-ed-export" hidden title="Télécharge le modpack actuel au même format que l'export CurseForge importé">
+              <div class="actions">
+                <button type="button" class="btn ghost" id="btn-ed-export" hidden title="Télécharge le modpack actuel au même format que l'export CurseForge importé">
                   Exporter le .zip
                 </button>
-                <label class="primary file-button">
-                  <input type="file" id="ed-import-file" accept=".zip" hidden />
+                <label class="btn primary file-button">
+                  <input type="file" id="ed-import-file" accept=".zip" class="visually-hidden" />
+                  <svg class="ic"><use href="#i-upload" /></svg>
                   <span id="ed-import-label">Importer un export CurseForge (.zip)</span>
                 </label>
               </div>
             </div>
-            <div class="publish-progress" id="ed-progress" hidden>
+            <div class="progress" id="ed-progress" hidden>
               <strong id="ed-step"></strong>
               <div class="bar-track"><div class="bar-fill" id="ed-bar"></div></div>
               <span class="muted" id="ed-detail"></span>
@@ -212,33 +322,40 @@
           </div>
 
           <div id="ed-main" hidden>
-            <form class="card row wrap ed-publish" id="ed-publish-form">
+            <form class="card ed-publish" id="ed-publish-form">
               <div class="ed-pending" id="ed-pending"></div>
-              <label class="field">
-                <span>Nouvelle version</span>
-                <input name="version" required pattern="[0-9][0-9A-Za-z.+\-]*" placeholder="1.0.1" />
-              </label>
-              <button class="primary" type="submit" id="btn-ed-publish">Publier pour les joueurs</button>
+              <div class="ed-publish-row">
+                <label class="field">
+                  <span>Nouvelle version</span>
+                  <input name="version" required pattern="[0-9][0-9A-Za-z.+\-]*" placeholder="1.0.1" />
+                </label>
+                <button class="btn primary" type="submit" id="btn-ed-publish">Publier pour les joueurs</button>
+              </div>
             </form>
 
-            <div class="ed-tabs row">
-              <button class="ed-tab active" data-ed="mods" type="button">Mods <span id="ed-mods-count"></span></button>
-              <button class="ed-tab" data-ed="files" type="button">Configurations <span id="ed-files-count"></span></button>
+            <div class="segmented" role="tablist" aria-label="Éditeur du modpack">
+              <button class="ed-tab active" data-ed="mods" type="button" role="tab">Mods <span id="ed-mods-count"></span></button>
+              <button class="ed-tab" data-ed="files" type="button" role="tab">Configurations <span id="ed-files-count"></span></button>
             </div>
 
             <section class="card" id="ed-mods">
-              <p class="card offline-reason" id="ed-missing" hidden></p>
-              <p class="muted ed-drop-hint">Astuce : glisse un ou plusieurs fichiers .jar sur cette zone pour les ajouter.</p>
-              <div class="row wrap ed-add">
-                <input id="ed-add-input" placeholder="Lien CurseForge du mod à ajouter (ex. https://www.curseforge.com/minecraft/mc-mods/jei)" />
-                <button class="primary" id="btn-ed-add" type="button">Ajouter</button>
-                <label class="ghost file-button">
-                  <input type="file" id="ed-jar-file" accept=".jar" multiple hidden />
-                  <span>Téléverser des .jar</span>
-                </label>
+              <p class="callout warn" id="ed-missing" hidden></p>
+              <div class="ed-add">
+                <input id="ed-add-input" placeholder="Lien CurseForge du mod (ex. https://www.curseforge.com/minecraft/mc-mods/jei)" aria-label="Lien CurseForge du mod à ajouter" />
+                <div class="actions">
+                  <button class="btn primary" id="btn-ed-add" type="button"><svg class="ic"><use href="#i-plus" /></svg>Ajouter</button>
+                  <label class="btn ghost file-button">
+                    <input type="file" id="ed-jar-file" accept=".jar" multiple class="visually-hidden" />
+                    <svg class="ic"><use href="#i-upload" /></svg><span>Téléverser des .jar</span>
+                  </label>
+                </div>
               </div>
-              <div class="row between ed-filter">
-                <input id="ed-mod-filter" placeholder="Rechercher un mod..." />
+              <p class="hint ed-drop-hint">Astuce : glisse un ou plusieurs fichiers .jar sur cette zone pour les ajouter.</p>
+              <div class="filter-row">
+                <label class="search">
+                  <svg class="ic"><use href="#i-search" /></svg>
+                  <input id="ed-mod-filter" placeholder="Rechercher un mod..." aria-label="Rechercher un mod" />
+                </label>
                 <span class="muted" id="ed-mod-summary"></span>
               </div>
               <table class="files ed-table">
@@ -249,40 +366,43 @@
 
             <section class="editor-layout" id="ed-files" hidden>
               <div class="card file-browser">
-                <input id="ed-file-filter" placeholder="Rechercher (ex. config/ftb)..." />
-                <div class="row wrap">
-                  <button class="ghost" id="btn-ed-new" type="button">Nouveau fichier</button>
-                  <label class="ghost file-button">
-                    <input type="file" id="ed-file-upload" hidden />
-                    <span>Téléverser</span>
+                <label class="search">
+                  <svg class="ic"><use href="#i-search" /></svg>
+                  <input id="ed-file-filter" placeholder="Rechercher (ex. config/ftb)..." aria-label="Rechercher un fichier" />
+                </label>
+                <div class="actions start">
+                  <button class="btn ghost small" id="btn-ed-new" type="button"><svg class="ic"><use href="#i-plus" /></svg>Nouveau fichier</button>
+                  <label class="btn ghost small file-button">
+                    <input type="file" id="ed-file-upload" class="visually-hidden" />
+                    <svg class="ic"><use href="#i-upload" /></svg><span>Téléverser</span>
                   </label>
                 </div>
                 <ul class="dir-list" id="ed-file-list"></ul>
               </div>
               <div class="card editor-pane">
-                <div class="row between wrap">
-                  <strong id="ed-file-path">Choisis un fichier à gauche</strong>
-                  <span class="row">
-                    <button class="ghost" id="btn-ed-revert" type="button" hidden>Annuler mes changements</button>
-                    <button class="ghost" id="btn-ed-delete" type="button" hidden>Supprimer</button>
-                    <button class="primary" id="btn-ed-save" type="button" disabled>Enregistrer</button>
+                <div class="editor-head">
+                  <strong id="ed-file-path" class="path">Choisis un fichier dans la liste</strong>
+                  <span class="actions">
+                    <button class="btn ghost small" id="btn-ed-revert" type="button" hidden>Annuler mes changements</button>
+                    <button class="btn danger small" id="btn-ed-delete" type="button" hidden>Supprimer</button>
+                    <button class="btn primary small" id="btn-ed-save" type="button" disabled>Enregistrer</button>
                   </span>
                 </div>
                 <p class="muted" id="ed-file-info"></p>
-                <textarea class="editor" id="ed-file-content" spellcheck="false" disabled></textarea>
+                <textarea class="editor" id="ed-file-content" spellcheck="false" disabled aria-label="Contenu du fichier"></textarea>
               </div>
             </section>
           </div>
 
           <details class="card ed-legacy">
             <summary>Autre méthode : publier depuis le PC (agent ou publish-modpack.bat)</summary>
-            <p class="card muted" id="modpack-off">
+            <p class="muted" id="modpack-off">
               Pour publier d'ici, ajoute <code>MODPACK_DIR</code> (le dossier de l'instance CurseForge du modpack, avec
               <code>mods/</code>, <code>config/</code>...) et <code>GITHUB_TOKEN</code> dans <code>start-agent.bat</code> sur le PC
               du serveur, puis redémarre l'agent. Si le modpack est sur un autre PC, utilise <code>publish-modpack.bat</code>
               sur ce PC, puis clique « Activer » ci-dessus.
             </p>
-            <form id="modpack-form" class="card form-grid">
+            <form id="modpack-form" class="form-grid">
               <label class="field">
                 <span>Version du modpack</span>
                 <input name="version" placeholder="1.0.0" required pattern="[0-9][0-9A-Za-z.+\-]*" />
@@ -294,17 +414,15 @@
               <label class="field">
                 <span>NeoForge</span>
                 <input name="neoforge" placeholder="21.1.211" required />
-                <small class="muted">La version de NeoForge du modpack (dans l'instance : Profil → Version).</small>
+                <small class="hint">La version de NeoForge du modpack (dans l'instance : Profil → Version).</small>
               </label>
-              <div class="field full">
-                <small class="muted">
-                  Envoie sur GitHub les mods et configurations du dossier <code>MODPACK_DIR</code> du PC du serveur. Seuls les
-                  fichiers modifiés sont envoyés. Les launchers installent la nouvelle version au prochain clic sur JOUER.
-                </small>
-              </div>
-              <div class="row end full"><button class="primary" type="submit" id="btn-publish">Publier depuis le PC du serveur</button></div>
+              <p class="hint full">
+                Envoie sur GitHub les mods et configurations du dossier <code>MODPACK_DIR</code> du PC du serveur. Seuls les
+                fichiers modifiés sont envoyés. Les launchers installent la nouvelle version au prochain clic sur JOUER.
+              </p>
+              <div class="actions full"><button class="btn primary" type="submit" id="btn-publish">Publier depuis le PC du serveur</button></div>
             </form>
-            <div class="card publish-progress" id="publish-progress" hidden>
+            <div class="progress" id="publish-progress" hidden>
               <strong id="publish-step"></strong>
               <div class="bar-track"><div class="bar-fill" id="publish-bar"></div></div>
               <span class="muted" id="publish-detail"></span>
@@ -314,21 +432,29 @@
 
         <!-- Server mods (NeoForge: mods/) or plugins (Paper: plugins/), through the agent -->
         <section class="tab" id="tab-plugins" hidden>
-          <h1 id="addons-title">Mods du serveur</h1>
-          <p class="card muted" id="plugins-off">
-            Pour gérer les mods du serveur, installe l'agent ATM sur le PC du serveur Minecraft et ajoute
-            <code>AGENT_URL</code> et <code>AGENT_SECRET</code> sur Render (voir le README).
-          </p>
-          <div id="plugins-on">
-            <div class="card upload">
-              <label id="plugin-drop" class="drop-zone">
-                <input type="file" id="plugin-input" accept=".jar" multiple hidden />
-                <strong id="addons-drop">Glisse un mod (.jar) ici</strong>
-                <span class="muted" id="addons-drop-hint">ou clique pour choisir · un mod existant avec le même nom est remplacé (mise à jour)</span>
-              </label>
+          <header class="page-head">
+            <div>
+              <h1 id="addons-title">Mods du serveur</h1>
+              <p class="muted">Les fichiers .jar installés sur le serveur Minecraft, par l'agent ATM.</p>
             </div>
+          </header>
+          <div class="empty-state" id="plugins-off">
+            <svg class="ic big"><use href="#i-puzzle" /></svg>
+            <strong>Agent du serveur requis</strong>
+            <p class="muted">
+              Pour gérer les mods du serveur, installe l'agent ATM sur le PC du serveur Minecraft et ajoute
+              <code>AGENT_URL</code> et <code>AGENT_SECRET</code> sur Render (voir le README).
+            </p>
+          </div>
+          <div id="plugins-on">
+            <label id="plugin-drop" class="drop-zone">
+              <input type="file" id="plugin-input" accept=".jar" multiple class="visually-hidden" />
+              <svg class="ic big"><use href="#i-upload" /></svg>
+              <strong id="addons-drop">Glisse un mod (.jar) ici</strong>
+              <span class="muted" id="addons-drop-hint">ou clique pour choisir · un mod existant avec le même nom est remplacé (mise à jour)</span>
+            </label>
             <div class="card">
-              <p class="notice" id="addons-notice">
+              <p class="callout info" id="addons-notice">
                 Les changements s'appliquent au prochain redémarrage du serveur. Le serveur doit avoir les mêmes mods que le
                 modpack des joueurs, sauf les mods « client seulement » (minimaps, shaders, menus...) qui le feraient planter.
               </p>
@@ -338,22 +464,32 @@
                 </thead>
                 <tbody id="plugin-list"></tbody>
               </table>
+              <p class="empty-inline" id="plugins-empty" hidden>Aucun fichier .jar sur le serveur.</p>
             </div>
           </div>
         </section>
 
         <!-- Server file editor (files on the Paper machine, history on GitHub) -->
         <section class="tab" id="tab-editor" hidden>
-          <div class="row between">
-            <h1>Fichiers du serveur</h1>
-            <button id="btn-merge" class="primary">Fusionner dans main</button>
+          <header class="page-head">
+            <div>
+              <h1>Fichiers du serveur</h1>
+              <p class="muted">Modifie les fichiers de configuration du serveur Minecraft.</p>
+            </div>
+            <div class="head-actions">
+              <button id="btn-merge" class="btn primary" type="button">Fusionner dans main</button>
+            </div>
+          </header>
+          <div class="empty-state" id="editor-off">
+            <svg class="ic big"><use href="#i-code" /></svg>
+            <strong>Agent du serveur requis</strong>
+            <p class="muted">L'éditeur a besoin de l'agent ATM sur le PC du serveur (<code>AGENT_URL</code> et <code>AGENT_SECRET</code>).</p>
           </div>
-          <p class="card muted" id="editor-off">
-            L'éditeur a besoin de l'agent ATM sur le PC du serveur (<code>AGENT_URL</code> et <code>AGENT_SECRET</code>).
-          </p>
-          <p class="notice" id="editor-github">
-            Chaque sauvegarde modifie le fichier sur le serveur et crée un commit sur la branche
-            <code>admin-website</code> (mots de passe masqués). <span id="pending-count"></span>
+          <p class="callout info" id="editor-github">
+            <span>
+              Chaque sauvegarde modifie le fichier sur le serveur et crée un commit sur la branche
+              <code>admin-website</code> (mots de passe masqués). <span id="pending-count"></span>
+            </span>
           </p>
           <div id="editor-on" class="editor-layout">
             <div class="card file-browser">
@@ -361,11 +497,11 @@
               <ul id="dir-list" class="dir-list"></ul>
             </div>
             <div class="card editor-pane">
-              <div class="row between">
-                <code id="editor-path">Choisis un fichier à gauche</code>
-                <button id="btn-save-file" class="primary" disabled>Enregistrer</button>
+              <div class="editor-head">
+                <code id="editor-path" class="path">Choisis un fichier dans la liste</code>
+                <button id="btn-save-file" class="btn primary small" type="button" disabled>Enregistrer</button>
               </div>
-              <textarea id="editor" class="editor" spellcheck="false" disabled></textarea>
+              <textarea id="editor" class="editor" spellcheck="false" disabled aria-label="Contenu du fichier"></textarea>
               <span id="editor-status" class="muted"></span>
             </div>
           </div>
@@ -373,182 +509,218 @@
 
         <!-- Console (RCON) -->
         <section class="tab" id="tab-console" hidden>
-          <h1>Console</h1>
-          <p class="card muted" id="console-off">
-            Pour utiliser la console, active RCON dans <code>server.properties</code> (<code>enable-rcon=true</code>)
-            et lance l'agent ATM avec <code>RCON_PASSWORD=...</code> (voir le README).
-          </p>
-          <div id="console-on" class="card console-card">
-            <div class="row wrap">
-              <button class="ghost quick" data-cmd="list">Joueurs en ligne</button>
-              <button class="ghost quick" data-cmd="plugins" id="quick-plugins" hidden>Liste des plugins</button>
-              <button class="ghost quick" data-cmd="neoforge tps" id="quick-tps">TPS</button>
-              <button class="ghost quick" data-cmd="save-all">Sauvegarder le monde</button>
+          <header class="page-head">
+            <div>
+              <h1>Console</h1>
+              <p class="muted">Envoie des commandes au serveur Minecraft (RCON).</p>
             </div>
-            <pre id="console-output" class="console-output"></pre>
-            <form id="console-form" class="row">
-              <input id="console-input" placeholder="Commande, ex.: say Redémarrage dans 5 minutes!" autocomplete="off" />
-              <button class="primary" type="submit">Envoyer</button>
+          </header>
+          <div class="empty-state" id="console-off">
+            <svg class="ic big"><use href="#i-terminal" /></svg>
+            <strong>Console pas configurée</strong>
+            <p class="muted">
+              Pour utiliser la console, active RCON dans <code>server.properties</code> (<code>enable-rcon=true</code>)
+              et lance l'agent ATM avec <code>RCON_PASSWORD=...</code> (voir le README).
+            </p>
+          </div>
+          <div id="console-on" class="card console-card">
+            <div class="chips-row">
+              <button class="chip-btn quick" data-cmd="list" type="button">Joueurs en ligne</button>
+              <button class="chip-btn quick" data-cmd="plugins" id="quick-plugins" type="button" hidden>Liste des plugins</button>
+              <button class="chip-btn quick" data-cmd="neoforge tps" id="quick-tps" type="button">TPS</button>
+              <button class="chip-btn quick" data-cmd="save-all" type="button">Sauvegarder le monde</button>
+            </div>
+            <pre id="console-output" class="console-output" aria-live="polite"></pre>
+            <form id="console-form" class="input-row">
+              <input id="console-input" placeholder="Commande, ex. : say Redémarrage dans 5 minutes!" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Commande" />
+              <button class="btn primary" type="submit">Envoyer</button>
             </form>
           </div>
         </section>
 
         <!-- Accounts: who can log in to this website, and what each account can do -->
         <section class="tab" id="tab-accounts" hidden>
-          <h1>Comptes</h1>
-          <p class="muted">
-            Le compte <strong>admin</strong> (mot de passe ADMIN_PASSWORD) peut tout faire. Les autres comptes ne voient que
-            les onglets cochés. Le tableau de bord est visible par tous.
-          </p>
+          <header class="page-head">
+            <div>
+              <h1>Comptes</h1>
+              <p class="muted">
+                Le compte <strong>admin</strong> (mot de passe ADMIN_PASSWORD) peut tout faire. Les autres comptes ne voient que
+                les onglets cochés. Le tableau de bord est visible par tous.
+              </p>
+            </div>
+          </header>
           <form id="account-form" class="card account-form">
-            <h2>Nouveau compte</h2>
-            <div class="row">
-              <input name="name" placeholder="Nom d'utilisateur" autocomplete="off" autocapitalize="off" spellcheck="false" required />
-              <input name="password" type="password" placeholder="Mot de passe (8 caractères min.)" autocomplete="new-password" required minlength="8" />
+            <h2 class="card-title">Nouveau compte</h2>
+            <div class="form-row">
+              <label class="field"><span>Nom d'utilisateur</span><input name="name" autocomplete="off" autocapitalize="off" spellcheck="false" required /></label>
+              <label class="field"><span>Mot de passe (8 caractères min.)</span><input name="password" type="password" autocomplete="new-password" required minlength="8" /></label>
             </div>
             <div class="perm-grid" id="account-form-perms"></div>
-            <div class="row end"><button class="primary" type="submit">Créer le compte</button></div>
+            <div class="actions"><button class="btn primary" type="submit">Créer le compte</button></div>
           </form>
           <div id="account-list" class="account-list"></div>
         </section>
 
         <!-- Photos of the launcher's background carousel -->
         <section class="tab" id="tab-gallery" hidden>
-          <h1>Photos du launcher</h1>
-          <p class="muted">Les joueurs qui choisissent « Carrousel de photos » dans les paramètres du launcher voient les photos visibles, dans cet ordre.</p>
+          <header class="page-head">
+            <div>
+              <h1>Photos du launcher</h1>
+              <p class="muted">Les joueurs qui choisissent « Carrousel de photos » dans les paramètres du launcher voient les photos visibles, dans cet ordre.</p>
+            </div>
+          </header>
 
-          <label class="card dropzone" id="gallery-drop">
-            <input type="file" id="gallery-file" accept="image/jpeg,image/png,image/webp" multiple hidden />
+          <label class="drop-zone" id="gallery-drop">
+            <input type="file" id="gallery-file" accept="image/jpeg,image/png,image/webp" multiple class="visually-hidden" />
+            <svg class="ic big"><use href="#i-image" /></svg>
             <strong>Glisse tes photos ici</strong>
-            <span class="muted">ou clique pour les choisir · JPG, PNG ou WEBP, 10 Mo max · idéalement en paysage (16:9)</span>
+            <span class="muted">ou touche pour les choisir · JPG, PNG ou WEBP, 10 Mo max · idéalement en paysage (16:9)</span>
             <span class="muted" id="gallery-progress"></span>
           </label>
 
           <div class="card" id="gallery-requests-card" hidden>
-            <h2>Demandes des joueurs <span class="badge warn" id="gallery-requests-count"></span></h2>
+            <h2 class="card-title">Demandes des joueurs <span class="badge warn" id="gallery-requests-count"></span></h2>
             <div class="photo-grid" id="gallery-requests"></div>
           </div>
 
           <div class="card">
-            <h2>Photos <span class="muted" id="gallery-summary"></span></h2>
-            <p class="muted" id="gallery-empty">Aucune photo pour l'instant.</p>
+            <h2 class="card-title">Photos <span class="muted" id="gallery-summary"></span></h2>
+            <p class="empty-inline" id="gallery-empty">Aucune photo pour l'instant.</p>
             <div class="photo-grid" id="gallery-photos"></div>
           </div>
         </section>
 
         <!-- News -->
         <section class="tab" id="tab-news" hidden>
-          <div class="row between">
-            <h1>Nouvelles</h1>
-            <div class="row">
-              <button id="btn-add-news" class="ghost">+ Ajouter</button>
-              <button id="btn-save-news" class="primary">Publier</button>
+          <header class="page-head">
+            <div>
+              <h1>Nouvelles</h1>
+              <p class="muted">Affichées dans le launcher. Les changements sont en ligne quand tu cliques « Publier ».</p>
             </div>
-          </div>
+            <div class="head-actions">
+              <button id="btn-add-news" class="btn ghost" type="button"><svg class="ic"><use href="#i-plus" /></svg>Ajouter</button>
+              <button id="btn-save-news" class="btn primary" type="button">Publier</button>
+            </div>
+          </header>
+          <p class="empty-inline" id="news-empty" hidden>Aucune nouvelle. Touche « Ajouter » pour en écrire une.</p>
           <div id="news-editor" class="news-editor"></div>
         </section>
 
-        <!-- Files -->
         <!-- Players who logged in to the launcher -->
         <section class="tab" id="tab-players" hidden>
-          <div class="row between">
-            <h1>Joueurs</h1>
-            <span class="row">
-              <button class="ghost" id="btn-players-refresh">Actualiser</button>
-              <button class="ghost" id="btn-players-clear">Effacer l'historique</button>
-            </span>
-          </div>
-          <p class="muted">
-            Chaque ouverture du launcher, connexion Microsoft et lancement du jeu (launcher 0.0.9 ou plus), vérifiés
-            auprès de Mojang. Les joueurs déjà connectés apparaissent dès qu'ils ouvrent le launcher mis à jour. La liste est chiffrée avant d'être sauvegardée sur GitHub.
-          </p>
-          <p class="card agent-error" id="players-off" hidden>
+          <header class="page-head">
+            <div>
+              <h1>Joueurs</h1>
+              <p class="muted">
+                Chaque ouverture du launcher, connexion Microsoft et lancement du jeu (launcher 0.0.9 ou plus), vérifiés
+                auprès de Mojang. La liste est chiffrée avant d'être sauvegardée sur GitHub.
+              </p>
+            </div>
+            <div class="head-actions">
+              <button class="btn ghost" id="btn-players-refresh" type="button"><svg class="ic"><use href="#i-refresh" /></svg>Actualiser</button>
+              <button class="btn ghost danger-text" id="btn-players-clear" type="button">Effacer l'historique</button>
+            </div>
+          </header>
+          <p class="callout warn" id="players-off" hidden>
             Ajoute ADMIN_PASSWORD (ou DATA_KEY) sur Render pour garder la liste des joueurs.
           </p>
-          <div class="stats">
-            <div class="card stat"><span class="muted">Joueurs</span><strong id="players-count">-</strong></div>
-            <div class="card stat"><span class="muted">Actifs aujourd'hui</span><strong id="players-today">-</strong></div>
-            <div class="card stat"><span class="muted">Actifs cette semaine</span><strong id="players-week">-</strong></div>
+          <div class="kpis three">
+            <div class="kpi"><span class="kpi-label">Joueurs</span><strong id="players-count">-</strong></div>
+            <div class="kpi"><span class="kpi-label">Actifs aujourd'hui</span><strong id="players-today">-</strong></div>
+            <div class="kpi"><span class="kpi-label">Actifs cette semaine</span><strong id="players-week">-</strong></div>
           </div>
           <div class="card">
+            <h2 class="card-title">Joueurs du launcher</h2>
             <table class="files players">
               <thead>
                 <tr><th>Joueur</th><th>Dernière activité</th><th>Dernière connexion</th><th>Dernier lancement</th><th>Lancements</th><th>Launcher</th></tr>
               </thead>
               <tbody id="launcher-players"></tbody>
             </table>
-            <p class="muted" id="players-empty" hidden>Personne ne s'est encore connecté avec la nouvelle version du launcher.</p>
+            <p class="empty-inline" id="players-empty" hidden>Personne ne s'est encore connecté avec la nouvelle version du launcher.</p>
           </div>
           <div class="card">
-            <h2>Activité récente</h2>
-            <table class="files players">
+            <h2 class="card-title">Activité récente</h2>
+            <table class="files players compact">
               <tbody id="players-events"></tbody>
             </table>
+            <p class="empty-inline" id="players-events-empty" hidden>Aucune activité récente.</p>
           </div>
         </section>
 
         <section class="tab" id="tab-stats" hidden>
-          <div class="row between">
-            <h1>Stats des joueurs</h1>
-            <span class="row">
-              <button class="ghost" id="btn-stats-refresh">Actualiser</button>
-              <button class="ghost" id="btn-stats-reset">Remettre à zéro</button>
-            </span>
-          </div>
-          <p class="muted">
-            Temps de jeu : le site regarde qui est connecté au serveur toutes les minutes (tous les joueurs, launcher ou
-            non). Au-delà de 12 joueurs en ligne, le serveur ne montre pas tous les noms et le compte devient approximatif.
-            Morts et progrès : envoyés par le launcher (1.5 ou plus) quand le joueur joue sur le serveur. Pas de mod ni d'agent.
-          </p>
-          <p class="card agent-error" id="stats-off" hidden>
+          <header class="page-head">
+            <div>
+              <h1>Stats des joueurs</h1>
+              <p class="muted">
+                Temps de jeu : le site regarde qui est connecté au serveur toutes les minutes (tous les joueurs, launcher ou
+                non). Au-delà de 12 joueurs en ligne, le serveur ne montre pas tous les noms et le compte devient approximatif.
+                Morts et progrès : envoyés par le launcher (1.5 ou plus) quand le joueur joue sur le serveur.
+              </p>
+            </div>
+            <div class="head-actions">
+              <button class="btn ghost" id="btn-stats-refresh" type="button"><svg class="ic"><use href="#i-refresh" /></svg>Actualiser</button>
+              <button class="btn ghost danger-text" id="btn-stats-reset" type="button">Remettre à zéro</button>
+            </div>
+          </header>
+          <p class="callout warn" id="stats-off" hidden>
             Ajoute ADMIN_PASSWORD (ou DATA_KEY) sur Render pour garder les stats.
           </p>
-          <div class="stats">
-            <div class="card stat"><span class="muted">Temps de jeu total</span><strong id="stats-time">-</strong></div>
-            <div class="card stat"><span class="muted">Joueurs vus</span><strong id="stats-players">-</strong></div>
-            <div class="card stat"><span class="muted">Morts</span><strong id="stats-deaths">-</strong></div>
-            <div class="card stat"><span class="muted">Record de joueurs en ligne</span><strong id="stats-peak">-</strong></div>
+          <div class="kpis">
+            <div class="kpi"><span class="kpi-label">Temps de jeu total</span><strong id="stats-time">-</strong></div>
+            <div class="kpi"><span class="kpi-label">Joueurs vus</span><strong id="stats-players">-</strong></div>
+            <div class="kpi"><span class="kpi-label">Morts</span><strong id="stats-deaths">-</strong></div>
+            <div class="kpi"><span class="kpi-label">Record en ligne</span><strong id="stats-peak">-</strong></div>
           </div>
           <div class="card">
+            <h2 class="card-title">Classement</h2>
             <table class="files players">
               <thead>
                 <tr><th>#</th><th>Joueur</th><th>Temps de jeu</th><th>Sessions</th><th>Dernière fois en ligne</th><th>Morts</th><th>Cause la plus fréquente</th><th>Progrès</th></tr>
               </thead>
               <tbody id="stats-list"></tbody>
             </table>
-            <p class="muted" id="stats-empty" hidden>Pas encore de stats : elles commencent dès qu'un joueur est en ligne.</p>
-            <p class="muted" id="stats-since"></p>
+            <p class="empty-inline" id="stats-empty" hidden>Pas encore de stats : elles commencent dès qu'un joueur est en ligne.</p>
+            <p class="hint" id="stats-since"></p>
           </div>
           <div class="card">
-            <h2>Dernières morts et progrès</h2>
-            <table class="files players">
+            <h2 class="card-title">Dernières morts et progrès</h2>
+            <table class="files players compact">
               <tbody id="stats-recent"></tbody>
             </table>
-            <p class="muted" id="stats-recent-empty" hidden>Rien pour l'instant.</p>
+            <p class="empty-inline" id="stats-recent-empty" hidden>Rien pour l'instant.</p>
           </div>
         </section>
 
         <section class="tab" id="tab-files" hidden>
-          <h1>Fichiers joueurs</h1>
-          <p class="muted">
-            Fichiers copiés dans le dossier Minecraft de chaque joueur au lancement : resource packs, shaders,
-            <code>options.txt</code>, <code>servers.dat</code>... (pas les plugins, eux restent sur le serveur).
-          </p>
+          <header class="page-head">
+            <div>
+              <h1>Fichiers joueurs</h1>
+              <p class="muted">
+                Fichiers copiés dans le dossier Minecraft de chaque joueur au lancement : resource packs, shaders,
+                <code>options.txt</code>, <code>servers.dat</code>... (pas les plugins, eux restent sur le serveur).
+              </p>
+            </div>
+          </header>
           <div class="card upload">
             <label class="field">
               <span>Dossier de destination</span>
-              <input id="upload-dir" value="resourcepacks" />
+              <input id="upload-dir" value="resourcepacks" autocapitalize="off" spellcheck="false" />
             </label>
             <label id="drop-zone" class="drop-zone">
-              <input type="file" id="file-input" multiple hidden />
+              <input type="file" id="file-input" multiple class="visually-hidden" />
+              <svg class="ic big"><use href="#i-upload" /></svg>
               <strong>Glisse tes fichiers ici</strong>
-              <span class="muted">ou clique pour choisir</span>
+              <span class="muted">ou touche pour choisir</span>
             </label>
             <div id="upload-progress" class="muted" hidden></div>
           </div>
           <div class="card">
-            <div class="row between">
-              <input id="file-filter" placeholder="Rechercher un fichier..." />
+            <div class="filter-row">
+              <label class="search">
+                <svg class="ic"><use href="#i-search" /></svg>
+                <input id="file-filter" placeholder="Rechercher un fichier..." aria-label="Rechercher un fichier" />
+              </label>
               <span id="file-summary" class="muted"></span>
             </div>
             <table class="files">
@@ -557,19 +729,30 @@
               </thead>
               <tbody id="file-list"></tbody>
             </table>
+            <p class="empty-inline" id="files-empty" hidden>Aucun fichier.</p>
           </div>
         </section>
       </main>
+
+      <!-- Phone bottom navigation (shortcuts to the sidebar's tabs) -->
+      <nav class="bottombar" aria-label="Navigation rapide">
+        <button class="bnav" data-go="dashboard" type="button"><svg class="ic"><use href="#i-home" /></svg><span>Accueil</span></button>
+        <button class="bnav" data-go="launcher" type="button"><svg class="ic"><use href="#i-rocket" /></svg><span>Launcher</span></button>
+        <button class="bnav" data-go="players" type="button"><svg class="ic"><use href="#i-users" /></svg><span>Joueurs</span></button>
+        <button class="bnav" data-go="modpack" type="button"><svg class="ic"><use href="#i-box" /></svg><span>Modpack</span></button>
+        <button class="bnav" data-go="menu" type="button" aria-controls="sidebar"><svg class="ic"><use href="#i-dots" /></svg><span>Plus</span></button>
+      </nav>
     </div>
 
     <!-- Merge dialog: dev or official version + version number -->
-    <dialog id="merge-dialog">
-      <form id="merge-form" class="merge-form">
+    <dialog id="merge-dialog" class="sheet">
+      <form id="merge-form" class="dialog-body">
         <h2>Fusionner dans main</h2>
         <p class="muted" id="merge-pending"></p>
         <fieldset class="channel">
-          <label><input type="radio" name="channel" value="dev" checked /> Version dev <small>(test, les launchers ne se mettent pas à jour)</small></label>
-          <label><input type="radio" name="channel" value="official" /> Version officielle <small>(tous les launchers se mettent à jour)</small></label>
+          <legend class="visually-hidden">Type de version</legend>
+          <label><input type="radio" name="channel" value="dev" checked /> <span>Version dev <small>(test, les launchers ne se mettent pas à jour)</small></span></label>
+          <label><input type="radio" name="channel" value="official" /> <span>Version officielle <small>(tous les launchers se mettent à jour)</small></span></label>
         </fieldset>
         <div class="current-versions">
           <span>Version officielle actuelle : <strong id="current-official">-</strong></span>
@@ -577,35 +760,53 @@
         </div>
         <label class="field">
           <span>Nouvelle version</span>
-          <input id="merge-version" placeholder="1.2.0" pattern="\d+\.\d+\.\d+" required />
+          <input id="merge-version" placeholder="1.2.0" pattern="\d+\.\d+\.\d+" required inputmode="decimal" />
         </label>
         <label class="field">
           <span>Nom de la version (facultatif)</span>
           <input id="merge-name" maxlength="60" placeholder="Laisser vide pour garder le nom actuel" />
-          <small class="muted" id="merge-name-hint"></small>
+          <small class="hint" id="merge-name-hint"></small>
         </label>
-        <p id="merge-error" class="error" hidden></p>
-        <div class="row end">
-          <button type="button" id="btn-merge-cancel" class="ghost">Annuler</button>
-          <button type="submit" id="btn-merge-confirm" class="primary">Confirmer la fusion</button>
+        <p id="merge-error" class="error" role="alert" hidden></p>
+        <div class="actions">
+          <button type="button" id="btn-merge-cancel" class="btn ghost">Annuler</button>
+          <button type="submit" id="btn-merge-confirm" class="btn primary">Confirmer la fusion</button>
         </div>
       </form>
     </dialog>
 
     <!-- Modpack editor: choose another version of a mod -->
-    <dialog id="ed-version-dialog">
-      <form method="dialog" class="merge-form">
+    <dialog id="ed-version-dialog" class="sheet">
+      <form method="dialog" class="dialog-body">
         <h2 id="ed-version-title">Version du mod</h2>
         <p class="muted">Versions pour Minecraft <span id="ed-version-mc"></span> avec NeoForge, la plus récente en premier.</p>
-        <select id="ed-version-select" size="10"></select>
-        <div class="row end">
-          <button type="button" id="btn-ed-version-cancel" class="ghost">Annuler</button>
-          <button type="button" id="btn-ed-version-ok" class="primary">Utiliser cette version</button>
+        <select id="ed-version-select" size="10" aria-label="Version du mod"></select>
+        <div class="actions">
+          <button type="button" id="btn-ed-version-cancel" class="btn ghost">Annuler</button>
+          <button type="button" id="btn-ed-version-ok" class="btn primary">Utiliser cette version</button>
         </div>
       </form>
     </dialog>
 
-    <div id="toast" class="toast" hidden></div>
+    <!-- Generic confirm / prompt dialog (replaces the browser's confirm() and prompt()) -->
+    <dialog id="ask-dialog" class="sheet" aria-labelledby="ask-title">
+      <form id="ask-form" class="dialog-body" novalidate>
+        <div class="ask-head">
+          <span class="ask-icon" id="ask-icon" aria-hidden="true"><svg class="ic"><use href="#i-alert" /></svg></span>
+          <h2 id="ask-title"></h2>
+        </div>
+        <p class="ask-message" id="ask-message"></p>
+        <div id="ask-fields" class="stack"></div>
+        <p id="ask-error" class="error" role="alert" hidden></p>
+        <div class="actions">
+          <button type="button" id="ask-cancel" class="btn ghost">Annuler</button>
+          <button type="submit" id="ask-ok" class="btn primary">Confirmer</button>
+        </div>
+      </form>
+    </dialog>
+
+    <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+    <div id="tip" class="tip" role="tooltip" hidden></div>
     <script src="admin.js"></script>
   </body>
 </html>
