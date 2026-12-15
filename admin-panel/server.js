@@ -35,6 +35,8 @@ const PORT = Number(process.env.PORT) || 8080;
 const LOCAL_DATA_DIR = path.join(__dirname, 'data');
 const DATA_DIR = writableDataDir(path.resolve(process.env.DATA_DIR || LOCAL_DATA_DIR));
 const FILES_DIR = path.join(DATA_DIR, 'files');
+// Images of the custom themes (themes.js). Never under files/: that folder is synced into the players' game folders.
+const ASSETS_DIR = path.join(DATA_DIR, 'theme-assets');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const PASSWORD = process.env.ADMIN_PASSWORD;
 const SESSION_HOURS = 12;
@@ -155,6 +157,31 @@ function publicPack(pack) {
 }
 
 // 1.0.4 -> 1.0.5 (used when files change, so players see a new modpack version)
+// Themes: saved in pack.json (the 7 v1 booleans stay at the top level for the released launchers).
+async function saveThemes(next) {
+  const pack = readPack();
+  pack.themes = next;
+  await savePack(pack);
+  return { pack: publicPack(pack), themes: pack.themes };
+}
+
+// Uploaded theme images on disk (only well-formed names).
+const assetFiles = () => (fs.existsSync(ASSETS_DIR) ? fs.readdirSync(ASSETS_DIR).filter((name) => themes.ASSET_FILE_RE.test(name)) : []);
+const hasAsset = (imagePath) => {
+  const name = themes.assetFileName(imagePath);
+  return Boolean(name && fs.existsSync(path.join(ASSETS_DIR, name)));
+};
+function listAssets() {
+  const used = themes.usedAssets(readPack().themes);
+  return assetFiles()
+    .map((name) => {
+      const stat = fs.statSync(path.join(ASSETS_DIR, name));
+      const imagePath = `theme-assets/${name}`;
+      return { path: imagePath, size: stat.size, added: stat.mtimeMs, usedBy: used.get(imagePath) || [] };
+    })
+    .sort((a, b) => b.added - a.added);
+}
+
 function bumpVersion(pack) {
   const parts = String(pack.version || '1.0.0').split('.');
   parts[parts.length - 1] = String(Number(parts[parts.length - 1] || 0) + 1);
@@ -294,7 +321,8 @@ const PERMISSION_RULES = [
   [/^\/api\/maintenance$/, 'maintenance'],
   [/^\/api\/live$/, 'live'],
   [/^\/api\/gallery(\/|$)/, 'gallery'],
-  [/^\/api\/themes$/, 'themes'],
+  [/^\/api\/themes(\/|$)/, 'themes'],
+  [/^\/api\/theme-assets$/, 'themes'],
   [/^\/api\/files$/, 'files'],
   [/^\/api\/players(\/|$)/, 'players'],
   [/^\/api\/stats(\/|$)/, 'players'],
@@ -612,14 +640,45 @@ const api = {
     return { pack: publicPack(pack), warning };
   },
 
-  // Special themes of the launchers (themes.js): saved at once, the launchers see them at their next pack refresh.
-  // Body: { key, enabled } or { themes: { key: bool, ... } }.
-  'PUT /api/themes': async (req) => {
-    const body = await readJson(req);
-    const pack = readPack();
-    pack.themes = themes.applyChange(pack.themes, body);
-    await savePack(pack);
-    return { pack: publicPack(pack), themes: pack.themes };
+  // Special themes of the launchers (themes.js, design/THEMES-V2.md): saved at once, the launchers see them at
+  // their next pack refresh. Body: { key, enabled }, { order }, or a whole/partial themes object.
+  'PUT /api/themes': async (req) => saveThemes(themes.applyChange(readPack().themes, await readJson(req), { hasImage: hasAsset })),
+  // Creates or updates one custom theme (no id or unknown id: created).
+  'POST /api/themes/custom': async (req) => {
+    const { themes: next, theme } = themes.upsertCustom(readPack().themes, await readJson(req), { hasImage: hasAsset });
+    return { ...(await saveThemes(next)), theme };
+  },
+  'DELETE /api/themes/custom': async (req, url) => saveThemes(themes.removeCustom(readPack().themes, String(url.searchParams.get('id') || ''))),
+
+  // Images of the custom themes: raw body (PNG, WebP or JPEG, 256 Ko max), stored as <sha256>.<ext>.
+  'GET /api/theme-assets': () => ({ assets: listAssets(), max: themes.MAX_ASSETS }),
+  'POST /api/theme-assets': async (req) => {
+    const buffer = await readBuffer(req, themes.MAX_ASSET_SIZE + 1).catch((err) => {
+      throw err.status === 413 ? httpError(413, 'Image trop grosse (256 Ko maximum)') : err;
+    });
+    const asset = themes.checkAsset(buffer);
+    const target = path.join(ASSETS_DIR, asset.name);
+    if (!fs.existsSync(target)) {
+      if (assetFiles().length >= themes.MAX_ASSETS) {
+        throw httpError(400, `Trop d'images (${themes.MAX_ASSETS} maximum) : supprime celles qui ne servent plus`);
+      }
+      fs.mkdirSync(ASSETS_DIR, { recursive: true });
+      fs.writeFileSync(`${target}.tmp`, buffer);
+      fs.renameSync(`${target}.tmp`, target);
+      await keepOnGitHub(() => storage.saveFile(asset.path, buffer));
+    }
+    return { path: asset.path, assets: listAssets(), max: themes.MAX_ASSETS };
+  },
+  'DELETE /api/theme-assets': async (req, url) => {
+    const imagePath = String(url.searchParams.get('path') || '');
+    const name = themes.assetFileName(imagePath);
+    if (!name) throw httpError(400, 'Chemin d\'image invalide');
+    const users = themes.usedAssets(readPack().themes).get(imagePath);
+    if (users) throw httpError(409, `Image utilisée par : ${users.join(', ')}. Retire-la de ces thèmes d'abord.`);
+    if (!fs.existsSync(path.join(ASSETS_DIR, name))) throw httpError(404, 'Image introuvable');
+    fs.rmSync(path.join(ASSETS_DIR, name), { force: true });
+    await keepOnGitHub(() => storage.deleteFile(imagePath));
+    return { assets: listAssets(), max: themes.MAX_ASSETS };
   },
 
   // Photos of the launcher's background carousel (admin-panel/gallery.js)
@@ -914,6 +973,13 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname.startsWith('/gallery/')) {
       const image = gallery.imageFile({ file: decodeURIComponent(url.pathname.slice('/gallery/'.length)), onlyVisible: true });
       return sendImage(res, image, 'public, max-age=86400');
+    }
+    // Images of the custom themes, for the launchers: the name is the content's sha256, so it never changes.
+    if (req.method === 'GET' && url.pathname.startsWith('/theme-assets/')) {
+      const name = url.pathname.slice('/theme-assets/'.length);
+      if (!themes.ASSET_FILE_RE.test(name)) throw httpError(404, 'Introuvable');
+      const type = themes.ASSET_TYPES[name.slice(name.lastIndexOf('.') + 1)];
+      return sendImage(res, { path: path.join(ASSETS_DIR, name), type }, 'public, max-age=31536000, immutable');
     }
     if (req.method === 'GET' && url.pathname.startsWith('/files/')) {
       return sendFile(res, filePath(decodeURIComponent(url.pathname.slice('/files/'.length))));

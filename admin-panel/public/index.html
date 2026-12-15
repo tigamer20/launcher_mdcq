@@ -42,6 +42,11 @@
       <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8h.01"/></symbol>
       <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></symbol>
       <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/></symbol>
+      <symbol id="i-grip" viewBox="0 0 24 24"><path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01"/></symbol>
+      <symbol id="i-up" viewBox="0 0 24 24"><path d="m6 14.5 6-6 6 6"/></symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9.5 6 6 6-6"/></symbol>
+      <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4.5 19.5h4l10-10a2.8 2.8 0 0 0-4-4l-10 10z"/><path d="m13.5 6.5 4 4"/></symbol>
+      <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 12.5h9l1-12.5"/></symbol>
       <symbol id="i-dots" viewBox="0 0 24 24"><path d="M6 12h.01M12 12h.01M18 12h.01"/></symbol>
     </svg>
 
@@ -208,28 +213,41 @@
             </div>
           </div>
 
-          <!-- Special themes of the launchers (PUT /api/themes, saved at once) -->
+          <!-- Special themes of the launchers (design/THEMES-V2.md): one list in priority order, saved at once -->
           <section class="card themes-card" id="themes-card" aria-labelledby="themes-title">
             <div class="themes-head">
               <div>
                 <h2 id="themes-title">Thèmes spéciaux</h2>
-                <p class="muted">Effets saisonniers affichés par-dessus le launcher. Chaque interrupteur s'enregistre tout de suite.</p>
+                <p class="muted" id="themes-desc">
+                  Plusieurs thèmes peuvent être activés : le launcher affiche le premier activé de la liste. Change l'ordre
+                  en glissant une ligne ou avec les flèches ▲▼. Tout s'enregistre aussitôt.
+                </p>
               </div>
-              <span class="badge" id="themes-active" aria-live="polite"></span>
+              <div class="themes-head-actions">
+                <span class="badge" id="themes-active" aria-live="polite"></span>
+                <button class="btn primary small" id="btn-theme-new" type="button"><svg class="ic"><use href="#i-plus" /></svg>Nouveau thème</button>
+              </div>
             </div>
             <p class="callout bad" id="themes-error" role="alert" hidden></p>
-            <ul class="theme-list" id="theme-list" aria-describedby="themes-note"></ul>
+            <ol class="theme-list" id="theme-list" aria-labelledby="themes-title" aria-describedby="themes-desc"></ol>
+            <p class="visually-hidden" id="theme-move-status" aria-live="polite"></p>
+            <details class="theme-assets" id="theme-assets">
+              <summary><svg class="ic"><use href="#i-image" /></svg><span>Images téléversées</span> <span class="badge" id="theme-assets-count">0 / 40</span></summary>
+              <p class="hint">Les images servent aux thèmes personnalisés (256 Ko max chacune, 40 au total). Une image utilisée par un thème ne peut pas être supprimée.</p>
+              <ul class="asset-grid" id="theme-assets-list"></ul>
+            </details>
             <p class="hint themes-note" id="themes-note">
               <svg class="ic"><use href="#i-info" /></svg>
               <span>
-                Les launchers l'appliquent à leur prochaine actualisation, sans redémarrer. Si plusieurs thèmes sont
-                activés, le launcher en montre un seul : Halloween en premier, puis Noël, Pâques, Hiver, Automne, Été
-                et Printemps, sauf si le joueur en choisit un dans ses Paramètres.
-                <strong>Bêta 2.0.1-dev et plus :</strong> la version officielle actuelle (1.5.1) ne lit pas encore
-                ces réglages et garde l'hiver jusqu'à la prochaine version officielle.
+                Les launchers appliquent les changements à leur prochaine actualisation, sans redémarrer. Le joueur ne
+                choisit plus de thème : il peut seulement couper les «&nbsp;Effets visuels&nbsp;» dans ses Paramètres.
+                <strong>Versions :</strong> la version officielle 1.5.1 ignore les thèmes et garde l'hiver; la bêta
+                2.0.1-dev lit seulement les interrupteurs des thèmes intégrés (sans l'ordre ni les thèmes
+                personnalisés); l'ordre et les thèmes personnalisés demandent la prochaine version du launcher.
               </span>
             </p>
           </section>
+        </section>
         </section>
 
         <!-- Launcher: anonymous telemetry of the Electron and Rust launchers (GET /api/launcher/stats) -->
@@ -811,6 +829,73 @@
       </form>
     </dialog>
 
+    <!-- Custom theme editor (POST /api/themes/custom) -->
+    <dialog id="theme-editor" class="sheet theme-editor" aria-labelledby="te-title">
+      <form id="te-form" class="te-body" novalidate>
+        <header class="te-head">
+          <h2 id="te-title">Nouveau thème</h2>
+          <button type="button" class="icon-btn" id="te-close" aria-label="Fermer l'éditeur"><svg class="ic"><use href="#i-close" /></svg></button>
+        </header>
+        <div class="te-layout">
+          <div class="te-preview-wrap">
+            <canvas id="te-preview" class="te-preview" width="640" height="400" role="img" aria-label="Aperçu du thème"></canvas>
+            <p class="hint">Aperçu en direct, approximatif : les launchers dessinent les mêmes réglages.</p>
+          </div>
+          <div class="te-fields">
+            <label class="field">
+              <span>Nom (visible seulement ici)</span>
+              <input id="te-name" maxlength="40" required placeholder="Ex. : Saint-Jean" autocomplete="off" />
+            </label>
+            <div class="te-colors">
+              <div class="field">
+                <span id="te-accent-label">Couleur d'accent (bouton JOUER)</span>
+                <div class="color-row">
+                  <label class="check small"><input type="checkbox" id="te-accent-on" aria-labelledby="te-accent-label" /> Utiliser</label>
+                  <input type="color" id="te-accent" value="#3ddc84" aria-labelledby="te-accent-label" />
+                </div>
+              </div>
+              <div class="field">
+                <span id="te-tint-label">Teinte du fond</span>
+                <div class="color-row">
+                  <label class="check small"><input type="checkbox" id="te-tint-on" aria-labelledby="te-tint-label" /> Utiliser</label>
+                  <input type="color" id="te-tint" value="#0b2a66" aria-labelledby="te-tint-label" />
+                </div>
+              </div>
+            </div>
+            <label class="field range-field">
+              <span>Intensité de la teinte <output id="te-tint-strength-out">30 %</output></span>
+              <input type="range" id="te-tint-strength" min="0" max="1" step="0.05" value="0.3" />
+            </label>
+            <div class="te-layers-head">
+              <h3>Calques <span class="badge" id="te-layer-count">0 / 8</span></h3>
+              <div class="te-add">
+                <label class="visually-hidden" for="te-add-type">Type de calque à ajouter</label>
+                <select id="te-add-type">
+                  <option value="particles">Particules</option>
+                  <option value="image">Image</option>
+                  <option value="emoji">Émoji</option>
+                  <option value="garland">Guirlande</option>
+                  <option value="fog">Brume</option>
+                  <option value="glow">Lueur (soleil)</option>
+                  <option value="moon">Lune</option>
+                  <option value="aurora">Aurore</option>
+                </select>
+                <button type="button" class="btn ghost small" id="te-add"><svg class="ic"><use href="#i-plus" /></svg>Ajouter</button>
+              </div>
+            </div>
+            <p class="hint">Le premier calque est dessiné à l'arrière, le dernier par-dessus.</p>
+            <ol class="te-layers" id="te-layers"></ol>
+            <p class="visually-hidden" id="te-status" aria-live="polite"></p>
+          </div>
+        </div>
+        <p id="te-error" class="callout bad" role="alert" hidden></p>
+        <footer class="actions te-foot">
+          <button type="button" id="te-cancel" class="btn ghost">Annuler</button>
+          <button type="submit" id="te-save" class="btn primary">Enregistrer</button>
+        </footer>
+      </form>
+    </dialog>
+
     <!-- Generic confirm / prompt dialog (replaces the browser's confirm() and prompt()) -->
     <dialog id="ask-dialog" class="sheet" aria-labelledby="ask-title">
       <form id="ask-form" class="dialog-body" novalidate>
@@ -830,6 +915,7 @@
 
     <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
     <div id="tip" class="tip" role="tooltip" hidden></div>
+    <script src="theme-preview.js"></script>
     <script src="admin.js"></script>
   </body>
 </html>
