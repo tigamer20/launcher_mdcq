@@ -56,7 +56,16 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 /// Whether this exe must install itself before running (Windows rules, testable anywhere):
 /// not when it already runs from the install folder, nor as "ATM Launcher.exe" anywhere (an Electron install in a
 /// folder the player chose, swapped in place by bridge.js), except with the old Electron installer's switches.
+/// True when Electron's NSIS installer runs this exe as "the old uninstaller" before installing over it
+/// (`/S /KEEP_APP_DATA /currentuser --updated _?=<dir>`, electron-builder installUtil.nsh uninstallOldVersion).
+pub fn is_electron_installer_uninstall(args: &[String]) -> bool {
+    args.iter().any(|a| a.eq_ignore_ascii_case("/KEEP_APP_DATA") || a.starts_with("_?="))
+}
+
 pub fn needs_install(exe: &Path, install_dir: &Path, args: &[String]) -> bool {
+    if is_electron_installer_uninstall(args) {
+        return false;
+    }
     // Split by hand on both separators so the rule is the same (and testable) on every OS.
     let full = exe.to_string_lossy();
     let (dir, file) = full.rsplit_once(['\\', '/']).unwrap_or(("", &full));
@@ -495,6 +504,17 @@ pub fn remove_old_moddedqc_app() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn electron_installer_uninstall_call_never_installs() {
+        let args: Vec<String> = ["/S", "/KEEP_APP_DATA", "/currentuser", "--updated", "_?=C:\\Users\\a\\AppData\\Local\\Programs\\atm-launcher"]
+            .iter().map(|s| s.to_string()).collect();
+        assert!(is_electron_installer_uninstall(&args));
+        assert!(!needs_install(Path::new("C:\\Temp\\nsx1.tmp\\old-uninstaller.exe"), Path::new("C:\\Programs\\atm-launcher"), &args));
+        let installer: Vec<String> = ["/S", "--force-run"].iter().map(|s| s.to_string()).collect();
+        assert!(!is_electron_installer_uninstall(&installer));
+        assert!(needs_install(Path::new("C:\\Downloads\\ATM-Setup.exe"), Path::new("C:\\Programs\\atm-launcher"), &installer));
+    }
 
     #[test]
     fn electron_builder_guid() {

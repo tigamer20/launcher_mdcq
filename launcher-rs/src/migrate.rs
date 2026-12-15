@@ -58,6 +58,13 @@ pub fn handle_args(args: &[String]) -> Startup {
     if has(args, "--import-account") {
         return Startup::Exit(crate::account::import_from_stdin());
     }
+    // "Revenir à Electron": Electron's NSIS installer first runs the registered uninstaller (this exe, copied to
+    // its temp folder) as "/S /KEEP_APP_DATA /currentuser --updated _?=<dir>". Without this check the "/S" made
+    // the exe reinstall itself over Electron and start again, so the player landed back on Rust. Exit 0 so the
+    // installer goes on and overwrites the files itself (settings, account and game files are kept).
+    if crate::install::is_electron_installer_uninstall(args) {
+        return Startup::Exit(0);
+    }
     if has(args, "--uninstall") {
         return Startup::Exit(crate::install::uninstall(args));
     }
