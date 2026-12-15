@@ -55,16 +55,24 @@ release** `[dev_update] [2.0.0] ...` once everything works and the owner says go
   real title-bar mark. Dev-only env vars: `ATM_REBIRTH_FREEZE=<seconds>` renders that fixed timeline time while the
   intro is Rebirth (deterministic screenshots); `ATM_REBIRTH_PERF=1` prints frame build time (render + finish) to
   stderr every 120 frames.
-- Special themes (merged on `rust-launcher` with the admin toggles and the Electron port; shared contract in
-  `admin-panel/themes.js`, `src/renderer/themes-core.js`, `src/themes.rs`, keep the three in sync): `pack.themes` (crate::themes: defaults winter only, selection rule
-  `settings.specialTheme` 'auto'|'none'|<key>, priority halloween > christmas > easter > winter > fall > summer >
-  spring, legacy `winter.style` 'base'/'classic' = 'none'). Overlay in `src/app/themes/` (winter.rs unchanged
-  physics, seasonal.rs for Noël/Pâques/Printemps/Été/Automne/Halloween), « Thème spécial » picker in Moi. Paused in
-  game; reduced motion from the OS (Windows animations off, GNOME enable-animations false) or
-  `ATM_REDUCED_MOTION=1`. Dev-only: `ATM_THEME=<key>|none` forces a theme, `ATM_THEME_PERF=1` prints layer cost
-  (typical 0.04-0.15 ms/frame). Released launchers (Electron 1.5.1, Rust 2.0.0-dev) ignore `pack.themes` until
-  the next launcher release; the admin card says so. In Electron the overlay sits above the page, so solid shapes
-  are erased over buttons, cards and banners (`UI` selector list in seasons.js); keep it updated with new UI.
+- Special themes **v2** (contract: `design/THEMES-V2.md`, the source of truth; `themes2-rust` branch): `crate::themes`
+  sanitizes `pack.themes` exactly like the contract (v1 booleans, `order` merge, custom themes/layers clamped, image
+  path check without regex) and picks the first enabled theme of `order`; the player only has the « Effets visuels »
+  switch in Paramètres (`settings.themeEffects`, legacy: absent + `specialTheme` "none" or `winter.style` "base" →
+  false; the switch also writes `specialTheme`/`winter.style` for older launchers). The picker, winter toggles and
+  amount are gone (winter draws every effect at the "Normale" amount). Built-ins keep their look (`src/app/themes/`
+  winter.rs, seasonal.rs; painters shared as functions: garland, sun, moon, egg_with, aurora). Custom themes:
+  `src/app/themes/custom.rs` draws each layer in order (particles of every kind, image sprites, garland, fog,
+  glow+rays, moon, aurora), plus tint and accent (kicker + big button). Images: a thread fetches
+  `<serverUrl><path>` once into `<userData>/theme-assets/`, checks sha256 == file name, decodes with `image`
+  (limits 4096 px / 64 MB, reduced to ≤ 128 px), then an egui texture; a failure skips the layer. Defaults the
+  contract leaves open (keep in sync with Electron/admin): particles count 80, size [6,12] (reordered when swapped), speed 1, wind 0,
+  direction down, spin false, sway 0.3, opacity 1; tintStrength 0.3; custom `enabled` false; empty name → id; at most 50 custom themes and 8 layers; `emoji` kept on image layers only (≤ 8 chars);
+  fog #ffffff 0.4; glow top-right #ffd27a rays false; colours accepted in either case. Paused in game; reduced
+  motion from the OS or `ATM_REDUCED_MOTION=1`. Dev-only: `ATM_THEME=<key>|none` forces a built-in;
+  `ATM_THEME_JSON=<file>` replaces `pack.themes` with that themes object (preview a custom theme without a server;
+  images come from `ATM_SERVER_URL` or a file already in `<userData>/theme-assets/<sha256>.<ext>`);
+  `ATM_THEME_PERF=1` prints layer cost every 120 frames.
 - The Rust -> Electron fallback is wired on both sides. Release jobs now build `ATM-Electron-Setup.exe` and
   `ATM-Electron.AppImage` with SHA-256 files; verify those workflow builds in CI before a dev release.
 - Latest pushed commit: `87f1dcd` on `rust-launcher`. Recent validation: Linux and Windows GNU `cargo check` pass;

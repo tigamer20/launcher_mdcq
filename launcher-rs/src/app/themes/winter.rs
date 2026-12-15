@@ -12,14 +12,11 @@ pub(in crate::app) struct SnowField { flakes: Vec<Flake>, pile: Vec<f32>, rng: u
 impl LauncherApp {
     /// `speed` < 1 slows everything down (reduced motion); flakes inside `exclude` are not drawn.
     pub(super) fn draw_winter(&mut self, ctx: &egui::Context, painter: &egui::Painter, speed: f32, exclude: &[egui::Rect]) {
-        let winter = self.settings.get("winter").cloned();
-        let effects = winter.as_ref().and_then(|v| v.get("effects"));
-        let enabled = |key: &str| effects.and_then(|v| v.get(key)).and_then(serde_json::Value::as_bool).unwrap_or(true);
+        // Every effect is on: the per-effect toggles left Paramètres with themes v2 (only « Effets visuels » stays).
+        let enabled = |_: &str| true;
         let rect = painter.clip_rect();
         let now = ctx.input(|i| i.time);
         let dt = self.snow.last.replace(now).map_or(1.0 / 60.0, |last| (now - last).clamp(0.0, 0.05)) as f32 * speed;
-        let amount = winter.as_ref().and_then(|v| v.get("amount")).and_then(serde_json::Value::as_u64).unwrap_or(1).min(2) as usize;
-        let counts = [70, 200, 380];
         let gold = enabled("gold");
         let snow_on = enabled("snow");
         let cell = 4.0;
@@ -29,7 +26,7 @@ impl LauncherApp {
             self.snow.pile.resize(columns, 0.0);
             if self.snow.rng == 0 { self.snow.rng = 0x91e1_0da5; }
         }
-        let target = if snow_on { counts[amount] } else { 0 };
+        let target = if snow_on { 200 } else { 0 };
         while self.snow.flakes.len() < target {
             let x = rect.left() + rand_unit(&mut self.snow.rng) * rect.width();
             let y = rect.top() + rand_unit(&mut self.snow.rng) * rect.height();
@@ -96,10 +93,7 @@ impl LauncherApp {
         }
         ctx.request_repaint_after(Duration::from_millis(if speed < 1.0 { 50 } else { 16 }));
         let time = now as f32;
-        if enabled("aurora") {
-            for band in 0..4 { let points = (0..=32).map(|i| { let x = rect.left() + rect.width() * i as f32 / 32.0; let y = rect.top() + 80.0 + band as f32 * 17.0 + (x * 0.008 + time * 0.25 + band as f32).sin() * 24.0; egui::pos2(x,y) }).collect();
-                painter.add(egui::Shape::line(points, egui::Stroke::new(14.0, egui::Color32::from_rgba_unmultiplied(45, 220, 160, 12)))); }
-        }
+        if enabled("aurora") { aurora(painter, rect, time, &[egui::Color32::from_rgb(45, 220, 160)], 12); }
         if enabled("pile") && self.snow.pile.iter().any(|height| *height > 0.1) {
             let mut points = Vec::with_capacity(self.snow.pile.len() + 2); points.push(egui::pos2(rect.left(), rect.bottom()));
             for (i, height) in self.snow.pile.iter().enumerate() { points.push(egui::pos2(rect.left() + i as f32 * cell, rect.bottom() - height)); }
@@ -114,4 +108,13 @@ impl LauncherApp {
         if enabled("frost") { if let Some(mouse) = pointer { painter.circle_stroke(mouse, 26.0, egui::Stroke::new(1.5, egui::Color32::from_rgba_unmultiplied(190, 230, 255, 90))); } }
     }
 
+}
+
+/// Four slow wavy bands across the top (colours cycle through `colors`, not empty), `alpha` 0..255.
+pub(super) fn aurora(painter: &egui::Painter, rect: egui::Rect, time: f32, colors: &[egui::Color32], alpha: u8) {
+    for band in 0..4 {
+        let points = (0..=32).map(|i| { let x = rect.left() + rect.width() * i as f32 / 32.0; let y = rect.top() + 80.0 + band as f32 * 17.0 + (x * 0.008 + time * 0.25 + band as f32).sin() * 24.0; egui::pos2(x, y) }).collect();
+        let c = colors[band % colors.len()];
+        painter.add(egui::Shape::line(points, egui::Stroke::new(14.0, egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha))));
+    }
 }

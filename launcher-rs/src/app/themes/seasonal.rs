@@ -34,10 +34,10 @@ pub(in crate::app) struct Field {
     pub(super) perf: super::Perf,
 }
 
-const CHRISTMAS: [Color32; 4] = [Color32::from_rgb(255, 72, 72), Color32::from_rgb(70, 220, 110), Color32::from_rgb(255, 200, 70), Color32::from_rgb(90, 165, 255)];
-const PASTELS: [Color32; 6] = [Color32::from_rgb(205, 185, 255), Color32::from_rgb(170, 236, 200), Color32::from_rgb(255, 207, 170), Color32::from_rgb(255, 240, 160), Color32::from_rgb(170, 215, 255), Color32::from_rgb(255, 190, 222)];
-const BLOSSOMS: [Color32; 4] = [Color32::from_rgb(255, 183, 197), Color32::from_rgb(255, 208, 218), Color32::from_rgb(248, 158, 184), Color32::from_rgb(255, 232, 238)];
-const LEAVES: [Color32; 5] = [Color32::from_rgb(214, 92, 32), Color32::from_rgb(186, 48, 30), Color32::from_rgb(232, 150, 40), Color32::from_rgb(140, 78, 40), Color32::from_rgb(245, 182, 60)];
+pub(super) const CHRISTMAS: [Color32; 4] = [Color32::from_rgb(255, 72, 72), Color32::from_rgb(70, 220, 110), Color32::from_rgb(255, 200, 70), Color32::from_rgb(90, 165, 255)];
+pub(super) const PASTELS: [Color32; 6] = [Color32::from_rgb(205, 185, 255), Color32::from_rgb(170, 236, 200), Color32::from_rgb(255, 207, 170), Color32::from_rgb(255, 240, 160), Color32::from_rgb(170, 215, 255), Color32::from_rgb(255, 190, 222)];
+pub(super) const BLOSSOMS: [Color32; 4] = [Color32::from_rgb(255, 183, 197), Color32::from_rgb(255, 208, 218), Color32::from_rgb(248, 158, 184), Color32::from_rgb(255, 232, 238)];
+pub(super) const LEAVES: [Color32; 5] = [Color32::from_rgb(214, 92, 32), Color32::from_rgb(186, 48, 30), Color32::from_rgb(232, 150, 40), Color32::from_rgb(140, 78, 40), Color32::from_rgb(245, 182, 60)];
 
 impl Field {
     pub(super) fn reset(&mut self) {
@@ -193,31 +193,7 @@ impl Field {
             }
             self.parts[i] = p;
         }
-        // Garland of bulbs hanging from hooks along the top edge.
-        let hooks = (rect.width() / 200.0).round().max(3.0) as usize;
-        let spacing = rect.width() / hooks as f32;
-        let sag = 16.0;
-        let top = rect.top() + 1.0;
-        let mut wire = Vec::with_capacity(hooks * 12 + 1);
-        let mut bulb = 0usize;
-        for k in 0..hooks {
-            let x0 = rect.left() + k as f32 * spacing;
-            let point = |u: f32| pos2(x0 + u * spacing, top + 4.0 * sag * u * (1.0 - u));
-            for j in 0..12 { wire.push(point(j as f32 / 12.0)); }
-            let per = (spacing / 34.0).round().max(2.0) as usize;
-            for j in 0..per {
-                let u = (j as f32 + 0.5) / per as f32;
-                let c = point(u) + vec2(0.0, 5.5);
-                let color = CHRISTMAS[bulb % CHRISTMAS.len()];
-                let level = if still { 0.85 } else { 0.35 + 0.65 * (0.5 + 0.5 * (t * 1.6 + bulb as f32 * 2.39).sin()).powi(2) };
-                glow(mesh, c, 14.0, color.gamma_multiply(0.45 * level));
-                polygon(mesh, c, &shapes().circle, 3.4, 4.8, 0.0, lerp(color.gamma_multiply(0.35), color, level));
-                disc(mesh, c - vec2(0.0, 4.6), 1.6, Color32::from_rgb(70, 82, 70));
-                bulb += 1;
-            }
-        }
-        wire.push(pos2(rect.right(), top));
-        painter.add(egui::Shape::line(wire, Stroke::new(1.6, Color32::from_rgb(26, 64, 38))));
+        garland(painter, mesh, rect, t, still, &CHRISTMAS);
     }
 
     fn easter(&mut self, mesh: &mut Mesh, rect: Rect, dt: f32, still: bool, exclude: &[Rect]) {
@@ -297,27 +273,7 @@ impl Field {
         band(mesh, Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + rect.height() * 0.45)), Color32::from_rgba_unmultiplied(255, 165, 80, 36), Color32::TRANSPARENT);
         // Just outside the top-right corner (like Electron): only the glow and the rays show, never a disc behind
         // the photo credit pill.
-        let sun = pos2(rect.right() + 10.0, rect.top() - 10.0);
-        // Slow light rays toward the bottom left.
-        let length = rect.width().max(rect.height()) * 1.25;
-        for i in 0..7 {
-            let fi = i as f32;
-            let sway = if still { 0.0 } else { (t * 0.15 + fi).sin() * 0.04 };
-            let angle = (95.0 + fi * 15.0_f32).to_radians() + sway;
-            let pulse = if still { 0.8 } else { 0.6 + 0.4 * (t * 0.5 + fi * 1.7).sin() };
-            let dir = vec2(angle.cos(), angle.sin());
-            let side = vec2(-dir.y, dir.x) * length * (0.05 + 0.015 * (fi * 1.9).sin());
-            // Bright along the middle, fading to nothing at both edges and toward the end.
-            let color = Color32::from_rgba_unmultiplied(255, 226, 165, (26.0 * pulse) as u8);
-            let (near, far) = (sun + dir * 24.0, sun + dir * length);
-            let base = mesh.vertices.len() as u32;
-            for (v, c) in [(near - side * 0.04, Color32::TRANSPARENT), (near, color), (near + side * 0.04, Color32::TRANSPARENT), (far - side, Color32::TRANSPARENT), (far, color.gamma_multiply(0.1)), (far + side, Color32::TRANSPARENT)] {
-                mesh.colored_vertex(v, c);
-            }
-            for (a, b, c) in [(0, 1, 4), (0, 4, 3), (1, 2, 5), (1, 5, 4)] { mesh.add_triangle(base + a, base + b, base + c); }
-        }
-        glow(mesh, sun, 300.0, Color32::from_rgba_unmultiplied(255, 190, 100, 70));
-        glow(mesh, sun, 130.0, Color32::from_rgba_unmultiplied(255, 234, 180, 150));
+        sun(mesh, rect, t, still, false, Color32::from_rgb(255, 226, 165), Color32::from_rgba_unmultiplied(255, 190, 100, 70), Color32::from_rgba_unmultiplied(255, 234, 180, 150), true);
         for i in 0..self.parts.len() {
             let mut p = self.parts[i];
             p.x += (p.vx + (t * p.spin * 2.0 + p.phase).sin() * 10.0) * dt;
@@ -393,13 +349,7 @@ impl Field {
         let light = if t < self.flicker_until { 0.5 + 0.5 * (t * 42.0).sin().abs() } else { 1.0 };
         glow(mesh, rect.right_top(), rect.width() * 0.7, Color32::from_rgba_unmultiplied(110, 40, 165, 70));
         glow(mesh, rect.left_bottom(), rect.width() * 0.6, Color32::from_rgba_unmultiplied(230, 100, 20, 40));
-        let moon = pos2(rect.left() + 120.0, rect.top() + 92.0);
-        glow(mesh, moon, 170.0, Color32::from_rgba_unmultiplied(255, 228, 170, (55.0 * light) as u8));
-        glow(mesh, moon, 70.0, Color32::from_rgba_unmultiplied(255, 240, 200, (95.0 * light) as u8));
-        polygon(mesh, moon, &shapes().round, 30.0, 30.0, 0.0, Color32::from_rgb(250, 240, 205).gamma_multiply(0.75 + 0.25 * light));
-        for (offset, r) in [(vec2(-8.0, -6.0), 6.0), (vec2(9.0, 5.0), 4.5), (vec2(-2.0, 12.0), 3.5), (vec2(12.0, -10.0), 2.5)] {
-            disc(mesh, moon + offset, r, Color32::from_rgb(222, 207, 168).gamma_multiply(0.75 + 0.25 * light));
-        }
+        moon(mesh, rect, light);
         for i in 0..self.parts.len() {
             let mut p = self.parts[i];
             p.x += p.vx * dt;
@@ -431,7 +381,7 @@ fn blank() -> Part {
     Part { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, rot: 0.0, spin: 0.0, flip: 0.0, flip_speed: 0.0, size: 1.0, phase: 0.0, color: Color32::WHITE, kind: 0, rest: 0.0 }
 }
 
-fn hidden(exclude: &[Rect], x: f32, y: f32) -> bool {
+pub(super) fn hidden(exclude: &[Rect], x: f32, y: f32) -> bool {
     exclude.iter().any(|r| r.contains(pos2(x, y)))
 }
 
@@ -441,9 +391,9 @@ fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
 
 // ---------- unit shapes, built once ----------
 
-struct Shapes { circle: Vec<Vec2>, round: Vec<Vec2>, square: Vec<Vec2>, petal: Vec<Vec2>, leaf: Vec<Vec2>, star4: Vec<Vec2>, star5: Vec<Vec2>, egg: Vec<Vec2> }
+pub(super) struct Shapes { pub(super) circle: Vec<Vec2>, pub(super) round: Vec<Vec2>, pub(super) square: Vec<Vec2>, pub(super) petal: Vec<Vec2>, pub(super) leaf: Vec<Vec2>, pub(super) star4: Vec<Vec2>, pub(super) star5: Vec<Vec2>, egg: Vec<Vec2> }
 
-fn shapes() -> &'static Shapes {
+pub(super) fn shapes() -> &'static Shapes {
     static SHAPES: OnceLock<Shapes> = OnceLock::new();
     SHAPES.get_or_init(|| {
         let ring = |n: usize, f: &dyn Fn(f32) -> Vec2| (0..n).map(|i| f(i as f32 / n as f32 * TAU)).collect::<Vec<_>>();
@@ -475,7 +425,7 @@ fn shapes() -> &'static Shapes {
 // ---------- mesh helpers (fans with a 1 px transparent rim, a cheap anti-aliasing) ----------
 
 /// `points` (unit shape around 0,0) scaled by sx, sy, rotated by rot, around `c`.
-fn polygon(mesh: &mut Mesh, c: Pos2, points: &[Vec2], sx: f32, sy: f32, rot: f32, color: Color32) {
+pub(super) fn polygon(mesh: &mut Mesh, c: Pos2, points: &[Vec2], sx: f32, sy: f32, rot: f32, color: Color32) {
     let (sin, cos) = rot.sin_cos();
     let base = mesh.vertices.len() as u32;
     let n = points.len() as u32;
@@ -496,12 +446,12 @@ fn polygon(mesh: &mut Mesh, c: Pos2, points: &[Vec2], sx: f32, sy: f32, rot: f32
     }
 }
 
-fn disc(mesh: &mut Mesh, c: Pos2, r: f32, color: Color32) {
+pub(super) fn disc(mesh: &mut Mesh, c: Pos2, r: f32, color: Color32) {
     polygon(mesh, c, &shapes().circle, r, r, 0.0, color);
 }
 
 /// Radial glow: `color` at the centre fading to nothing at `r`.
-fn glow(mesh: &mut Mesh, c: Pos2, r: f32, color: Color32) {
+pub(super) fn glow(mesh: &mut Mesh, c: Pos2, r: f32, color: Color32) {
     if color == Color32::TRANSPARENT { return; }
     let base = mesh.vertices.len() as u32;
     mesh.colored_vertex(c, color);
@@ -522,7 +472,7 @@ fn glow(mesh: &mut Mesh, c: Pos2, r: f32, color: Color32) {
 }
 
 /// Vertical gradient over `rect`.
-fn band(mesh: &mut Mesh, rect: Rect, top: Color32, bottom: Color32) {
+pub(super) fn band(mesh: &mut Mesh, rect: Rect, top: Color32, bottom: Color32) {
     let base = mesh.vertices.len() as u32;
     mesh.colored_vertex(rect.left_top(), top);
     mesh.colored_vertex(rect.right_top(), top);
@@ -534,12 +484,18 @@ fn band(mesh: &mut Mesh, rect: Rect, top: Color32, bottom: Color32) {
 
 /// A decorated egg (half size 14.5 x 19): pastel shell, zigzag band, dots and a highlight.
 fn egg(mesh: &mut Mesh, c: Pos2, tilt: f32, index: usize) {
-    let (w, h) = (14.5, 19.0);
-    let shell = PASTELS[index % PASTELS.len()];
-    let stripe = PASTELS[(index + 2) % PASTELS.len()];
+    egg_with(mesh, c, tilt, 1.0, &PASTELS, index, 1.0);
+}
+
+/// An egg `scale` times the Easter size, shell/band/dots taken from `palette` (not empty) around `index`.
+pub(super) fn egg_with(mesh: &mut Mesh, c: Pos2, tilt: f32, scale: f32, palette: &[Color32], index: usize, opacity: f32) {
+    let (w, h) = (14.5 * scale, 19.0 * scale);
+    let pick = |k: usize| palette[(index + k) % palette.len()];
+    let shell = pick(0).gamma_multiply(opacity);
+    let stripe = pick(2);
     // A shade darker than the pastel so the band reads on any shell.
-    let stripe = Color32::from_rgb(stripe.r().saturating_sub(40), stripe.g().saturating_sub(30), stripe.b().saturating_sub(10));
-    let dots = PASTELS[(index + 4) % PASTELS.len()];
+    let stripe = Color32::from_rgb(stripe.r().saturating_sub(40), stripe.g().saturating_sub(30), stripe.b().saturating_sub(10)).gamma_multiply(opacity);
+    let dots = pick(4).gamma_multiply(opacity);
     let (sin, cos) = tilt.sin_cos();
     let at = |u: f32, v: f32| { let l = vec2(u * w, v * h); c + vec2(l.x * cos - l.y * sin, l.x * sin + l.y * cos) };
     polygon(mesh, c, &shapes().egg, w, h, tilt, shell);
@@ -559,13 +515,13 @@ fn egg(mesh: &mut Mesh, c: Pos2, tilt: f32, index: usize) {
         mesh.add_triangle(a, b, d);
         mesh.add_triangle(a, d, c2);
     }
-    for u in [-0.4, 0.0, 0.4] { disc(mesh, at(u * half_width(-0.5), -0.5), 2.0, dots); }
-    for u in [-0.3, 0.3] { disc(mesh, at(u * half_width(0.55), 0.55), 1.8, dots); }
-    polygon(mesh, at(-0.32, -0.45), &shapes().circle, 2.2, 4.0, tilt + 0.4, Color32::from_white_alpha(90));
+    for u in [-0.4, 0.0, 0.4] { disc(mesh, at(u * half_width(-0.5), -0.5), 2.0 * scale, dots); }
+    for u in [-0.3, 0.3] { disc(mesh, at(u * half_width(0.55), 0.55), 1.8 * scale, dots); }
+    polygon(mesh, at(-0.32, -0.45), &shapes().circle, 2.2 * scale, 4.0 * scale, tilt + 0.4, Color32::from_white_alpha(90).gamma_multiply(opacity));
 }
 
 /// A bat seen from the front; `flap` in -1..1 moves the wing tips.
-fn bat(mesh: &mut Mesh, c: Pos2, s: f32, flap: f32, color: Color32) {
+pub(super) fn bat(mesh: &mut Mesh, c: Pos2, s: f32, flap: f32, color: Color32) {
     polygon(mesh, c + vec2(0.0, 0.05 * s), &shapes().circle, 0.3 * s, 0.45 * s, 0.0, color);
     disc(mesh, c - vec2(0.0, 0.38 * s), 0.22 * s, color);
     for side in [-1.0_f32, 1.0] {
@@ -579,5 +535,70 @@ fn bat(mesh: &mut Mesh, c: Pos2, s: f32, flap: f32, color: Color32) {
         let start = mesh.vertices.len() as u32;
         for v in wing { mesh.colored_vertex(v, color); }
         for k in 1..wing.len() as u32 - 1 { mesh.add_triangle(start, start + k, start + k + 1); }
+    }
+}
+
+/// Garland of bulbs hanging from hooks along the top edge, blinking slowly (`colors` must not be empty).
+pub(super) fn garland(painter: &egui::Painter, mesh: &mut Mesh, rect: Rect, t: f32, still: bool, colors: &[Color32]) {
+    let hooks = (rect.width() / 200.0).round().max(3.0) as usize;
+    let spacing = rect.width() / hooks as f32;
+    let sag = 16.0;
+    let top = rect.top() + 1.0;
+    let mut wire = Vec::with_capacity(hooks * 12 + 1);
+    let mut bulb = 0usize;
+    for k in 0..hooks {
+        let x0 = rect.left() + k as f32 * spacing;
+        let point = |u: f32| pos2(x0 + u * spacing, top + 4.0 * sag * u * (1.0 - u));
+        for j in 0..12 { wire.push(point(j as f32 / 12.0)); }
+        let per = (spacing / 34.0).round().max(2.0) as usize;
+        for j in 0..per {
+            let u = (j as f32 + 0.5) / per as f32;
+            let c = point(u) + vec2(0.0, 5.5);
+            let color = colors[bulb % colors.len()];
+            let level = if still { 0.85 } else { 0.35 + 0.65 * (0.5 + 0.5 * (t * 1.6 + bulb as f32 * 2.39).sin()).powi(2) };
+            glow(mesh, c, 14.0, color.gamma_multiply(0.45 * level));
+            polygon(mesh, c, &shapes().circle, 3.4, 4.8, 0.0, lerp(color.gamma_multiply(0.35), color, level));
+            disc(mesh, c - vec2(0.0, 4.6), 1.6, Color32::from_rgb(70, 82, 70));
+            bulb += 1;
+        }
+    }
+    wire.push(pos2(rect.right(), top));
+    painter.add(egui::Shape::line(wire, Stroke::new(1.6, Color32::from_rgb(26, 64, 38))));
+}
+
+/// A sun just outside a top corner: slow light rays toward the opposite bottom corner (optional) and two glows.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn sun(mesh: &mut Mesh, rect: Rect, t: f32, still: bool, left: bool, ray: Color32, outer: Color32, inner: Color32, rays: bool) {
+    let sun = if left { pos2(rect.left() - 10.0, rect.top() - 10.0) } else { pos2(rect.right() + 10.0, rect.top() - 10.0) };
+    let length = rect.width().max(rect.height()) * 1.25;
+    for i in 0..if rays { 7 } else { 0 } {
+        let fi = i as f32;
+        let sway = if still { 0.0 } else { (t * 0.15 + fi).sin() * 0.04 };
+        let angle = (95.0 + fi * 15.0_f32).to_radians() + sway;
+        let angle = if left { PI - angle } else { angle };
+        let pulse = if still { 0.8 } else { 0.6 + 0.4 * (t * 0.5 + fi * 1.7).sin() };
+        let dir = vec2(angle.cos(), angle.sin());
+        let side = vec2(-dir.y, dir.x) * length * (0.05 + 0.015 * (fi * 1.9).sin());
+        // Bright along the middle, fading to nothing at both edges and toward the end.
+        let color = Color32::from_rgba_unmultiplied(ray.r(), ray.g(), ray.b(), (26.0 * pulse) as u8);
+        let (near, far) = (sun + dir * 24.0, sun + dir * length);
+        let base = mesh.vertices.len() as u32;
+        for (v, c) in [(near - side * 0.04, Color32::TRANSPARENT), (near, color), (near + side * 0.04, Color32::TRANSPARENT), (far - side, Color32::TRANSPARENT), (far, color.gamma_multiply(0.1)), (far + side, Color32::TRANSPARENT)] {
+            mesh.colored_vertex(v, c);
+        }
+        for (a, b, c) in [(0, 1, 4), (0, 4, 3), (1, 2, 5), (1, 5, 4)] { mesh.add_triangle(base + a, base + b, base + c); }
+    }
+    glow(mesh, sun, 300.0, outer);
+    glow(mesh, sun, 130.0, inner);
+}
+
+/// The full moon of Halloween near the top-left corner; `light` < 1 dims it (flicker).
+pub(super) fn moon(mesh: &mut Mesh, rect: Rect, light: f32) {
+    let moon = pos2(rect.left() + 120.0, rect.top() + 92.0);
+    glow(mesh, moon, 170.0, Color32::from_rgba_unmultiplied(255, 228, 170, (55.0 * light) as u8));
+    glow(mesh, moon, 70.0, Color32::from_rgba_unmultiplied(255, 240, 200, (95.0 * light) as u8));
+    polygon(mesh, moon, &shapes().round, 30.0, 30.0, 0.0, Color32::from_rgb(250, 240, 205).gamma_multiply(0.75 + 0.25 * light));
+    for (offset, r) in [(vec2(-8.0, -6.0), 6.0), (vec2(9.0, 5.0), 4.5), (vec2(-2.0, 12.0), 3.5), (vec2(12.0, -10.0), 2.5)] {
+        disc(mesh, moon + offset, r, Color32::from_rgb(222, 207, 168).gamma_multiply(0.75 + 0.25 * light));
     }
 }

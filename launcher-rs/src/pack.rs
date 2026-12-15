@@ -123,8 +123,8 @@ pub struct ServerManifest {
     /// Everything in the admin website's files/ folder (see lenient_server_files).
     #[serde(deserialize_with = "lenient_server_files")]
     pub files: Vec<ServerFile>,
-    /// Special themes the admin website turned on (crate::themes::Enabled has the defaults).
-    pub themes: crate::themes::Enabled,
+    /// Special themes from the admin website, sanitized (crate::themes::Themes has the defaults).
+    pub themes: crate::themes::Themes,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -393,15 +393,17 @@ mod tests {
 
     #[test]
     fn server_manifest_themes() {
-        use crate::themes::Theme;
+        use crate::themes::{Active, Theme};
         let p: ServerManifest = serde_json::from_str("{}").unwrap();
-        assert_eq!(p.themes.list(), vec![Theme::Winter]);
+        assert_eq!(p.themes.active(), Some(Active::Builtin(Theme::Winter)));
         let p: ServerManifest = serde_json::from_str(r#"{ "themes": null }"#).unwrap();
-        assert_eq!(p.themes.list(), vec![Theme::Winter]);
+        assert_eq!(p.themes.active(), Some(Active::Builtin(Theme::Winter)));
         let p: ServerManifest = serde_json::from_str(r#"{ "themes": { "winter": false, "halloween": true, "easter": "x", "moon": true } }"#).unwrap();
-        assert_eq!(p.themes.list(), vec![Theme::Halloween]);
+        assert_eq!(p.themes.active(), Some(Active::Builtin(Theme::Halloween)));
         assert!(!p.extra.contains_key("themes"));
-        assert_eq!(ServerManifest::default().themes.list(), vec![Theme::Winter]);
+        let p: ServerManifest = serde_json::from_str(r#"{ "themes": { "winter": true, "order": ["c-a"], "custom": [{ "id": "c-a", "enabled": true }] } }"#).unwrap();
+        assert_eq!(p.themes.active().map(|a| a.key().to_string()), Some("c-a".into()));
+        assert_eq!(ServerManifest::default().themes.active(), Some(Active::Builtin(Theme::Winter)));
     }
 
     #[test]

@@ -163,7 +163,7 @@ pub fn shadow(painter: &egui::Painter, rect: Rect, radius: u8, color: Color32, o
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum CtaKind { Go, Amber, Muted }
+pub enum CtaKind { Go, Amber, Muted, Accent(Color32) }
 
 /// The big contextual button of the home screen (JOUER, Se connecter, Mise à jour...).
 pub fn big_button(ui: &mut egui::Ui, rect: Rect, label: &str, icon_play: bool, kind: CtaKind, enabled: bool) -> egui::Response {
@@ -178,6 +178,11 @@ pub fn big_button(ui: &mut egui::Ui, rect: Rect, label: &str, icon_play: bool, k
         (CtaKind::Go, _) => (GO_LIGHT, GO_DARK, GO_INK, Color32::from_rgba_unmultiplied(61, 220, 132, (70.0 + 40.0 * hover) as u8)),
         (CtaKind::Amber, _) => (Color32::from_rgb(255, 200, 110), Color32::from_rgb(214, 130, 30), Color32::from_rgb(43, 24, 0), Color32::from_rgba_unmultiplied(255, 179, 71, (60.0 + 40.0 * hover) as u8)),
         (CtaKind::Muted, _) => (S3, S2, INK, Color32::from_black_alpha(90)),
+        (CtaKind::Accent(c), _) => {
+            // dark text on light accents, white on dark ones
+            let light = 0.2126 * c.r() as f32 + 0.7152 * c.g() as f32 + 0.0722 * c.b() as f32 > 150.0;
+            (lerp_color(c, Color32::WHITE, 0.22), lerp_color(c, Color32::BLACK, 0.2), if light { Color32::from_rgb(11, 12, 15) } else { Color32::WHITE }, Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (70.0 + 40.0 * hover) as u8))
+        }
     };
     shadow(painter, rect.translate(Vec2::new(0.0, 10.0)), 18, glow, 4, 30);
     gradient_rect(painter, rect, 18.0, top, bottom);

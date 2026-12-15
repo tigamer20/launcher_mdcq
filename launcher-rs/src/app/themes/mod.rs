@@ -1,62 +1,97 @@
 //! Special themes drawn on a never-clickable layer under the page content (crate::themes picks the theme).
-//! Winter keeps its own physics (winter.rs); the other six share the light particle field of seasonal.rs.
+//! Winter keeps its own physics (winter.rs); the other six built-ins share the light particle field of seasonal.rs;
+//! custom themes from the admin website draw their layers with the same painters (custom.rs).
+pub(super) mod custom;
 pub(super) mod seasonal;
 pub(super) mod winter;
 
 use super::LauncherApp;
-use crate::themes::Theme;
+use crate::pack::ServerManifest;
+use crate::themes::{Active, Theme, Themes};
 use eframe::egui;
 use std::time::Instant;
 
+/// The themes in force: the admin's `pack.themes` (defaults while no manifest arrived), or ATM_THEME_JSON (dev).
+fn themes_of(manifest: &Option<ServerManifest>) -> &Themes {
+    static DEFAULT: std::sync::OnceLock<Themes> = std::sync::OnceLock::new();
+    if let Some(dev) = dev_themes() { return dev; }
+    manifest.as_ref().map(|p| &p.themes).unwrap_or_else(|| DEFAULT.get_or_init(Themes::default))
+}
+
+/// The theme shown now; None: base look (nothing enabled, or « Effets visuels » off).
+fn shown<'a>(manifest: &'a Option<ServerManifest>, settings: &serde_json::Value) -> Option<Active<'a>> {
+    if let Some(forced) = forced_theme() { return forced.map(Active::Builtin); }
+    themes_of(manifest).shown(settings)
+}
+
 impl LauncherApp {
-    /// The theme shown now: the admin's `pack.themes` (defaults while no manifest arrived) and the player's choice.
-    pub(super) fn active_theme(&self) -> Option<Theme> {
-        if let Some(forced) = forced_theme() { return forced; }
-        let enabled = self.state.manifest.as_ref().map(|p| p.themes).unwrap_or_default();
-        crate::themes::active(&enabled, &self.settings)
+    pub(super) fn active_theme(&self) -> Option<Active<'_>> {
+        shown(&self.state.manifest, &self.settings)
     }
 
-    /// Particle density 0..=2 (Légère / Normale / Tempête), shared by every theme.
-    pub(super) fn theme_amount(&self) -> usize {
-        self.settings.get("winter").and_then(|v| v.get("amount")).and_then(serde_json::Value::as_u64).unwrap_or(1).min(2) as usize
+    /// Accent colour of the theme shown (home kicker, and the big button for a custom theme's `accent`).
+    pub(super) fn theme_accent(&self) -> Option<egui::Color32> {
+        accent(self.active_theme())
     }
 
     /// Draws the active theme. Nothing moves while the game runs (the window is hidden or minimized anyway).
     pub(super) fn draw_theme(&mut self, ctx: &egui::Context, painter: &egui::Painter, exclude: &[egui::Rect]) {
-        if self.in_game { self.fx.reset(); self.snow.last = None; return; }
-        let Some(theme) = self.active_theme() else { return };
+        if self.in_game { self.fx.reset(); self.custom_fx.reset(); self.snow.last = None; return; }
         let started = Instant::now();
         let speed = if reduced_motion() { 0.2 } else { 1.0 };
-        if theme == Theme::Winter {
-            self.draw_winter(ctx, painter, speed, exclude);
-        } else {
-            let amount = self.theme_amount();
-            self.fx.draw(ctx, painter, theme, amount, speed, exclude);
-        }
-        if perf_enabled() { self.fx.perf.add(theme, started.elapsed().as_secs_f64() * 1000.0); }
+        let key = match shown(&self.state.manifest, &self.settings) {
+            None => return,
+            Some(Active::Custom(theme)) => {
+                self.custom_fx.draw(ctx, painter, theme, speed, exclude);
+                theme.id.clone()
+            }
+            Some(Active::Builtin(Theme::Winter)) => {
+                self.draw_winter(ctx, painter, speed, exclude);
+                Theme::Winter.key().to_string()
+            }
+            Some(Active::Builtin(theme)) => {
+                self.fx.draw(ctx, painter, theme, 1, speed, exclude);
+                theme.key().to_string()
+            }
+        };
+        if perf_enabled() { self.fx.perf.add(&key, started.elapsed().as_secs_f64() * 1000.0); }
     }
 }
 
-/// Accent colour of a theme (home kicker); None keeps the launcher's own colour.
-pub(super) fn accent(theme: Option<Theme>) -> Option<egui::Color32> {
+/// Accent colour of a theme; None keeps the launcher's own colour.
+fn accent(theme: Option<Active<'_>>) -> Option<egui::Color32> {
     Some(match theme? {
-        Theme::Winter => return None,
-        Theme::Christmas => egui::Color32::from_rgb(255, 128, 118),
-        Theme::Easter => egui::Color32::from_rgb(214, 190, 255),
-        Theme::Spring => egui::Color32::from_rgb(255, 182, 206),
-        Theme::Summer => egui::Color32::from_rgb(255, 204, 112),
-        Theme::Fall => egui::Color32::from_rgb(255, 156, 82),
-        Theme::Halloween => egui::Color32::from_rgb(255, 140, 50),
+        Active::Custom(custom) => { let [r, g, b] = custom.accent?; egui::Color32::from_rgb(r, g, b) }
+        Active::Builtin(Theme::Winter) => return None,
+        Active::Builtin(Theme::Christmas) => egui::Color32::from_rgb(255, 128, 118),
+        Active::Builtin(Theme::Easter) => egui::Color32::from_rgb(214, 190, 255),
+        Active::Builtin(Theme::Spring) => egui::Color32::from_rgb(255, 182, 206),
+        Active::Builtin(Theme::Summer) => egui::Color32::from_rgb(255, 204, 112),
+        Active::Builtin(Theme::Fall) => egui::Color32::from_rgb(255, 156, 82),
+        Active::Builtin(Theme::Halloween) => egui::Color32::from_rgb(255, 140, 50),
     })
 }
 
-/// Dev only: ATM_THEME=<key>|none forces a theme whatever the pack and the settings say (screenshots).
+/// Dev only: ATM_THEME=<key>|none forces a built-in theme whatever the pack and the settings say (screenshots).
 fn forced_theme() -> Option<Option<Theme>> {
     static FORCED: std::sync::OnceLock<Option<Option<Theme>>> = std::sync::OnceLock::new();
     *FORCED.get_or_init(|| {
         let key = std::env::var("ATM_THEME").ok()?;
         if key == "none" { Some(None) } else { Theme::from_key(key.trim()).map(Some) }
     })
+}
+
+/// Dev only: ATM_THEME_JSON=<file> replaces `pack.themes` with that themes object (same sanitizing), to preview a
+/// custom theme without a server. Images still come from the server URL (ATM_SERVER_URL) or the theme-assets cache.
+fn dev_themes() -> Option<&'static Themes> {
+    static DEV: std::sync::OnceLock<Option<Themes>> = std::sync::OnceLock::new();
+    DEV.get_or_init(|| {
+        let file = std::env::var("ATM_THEME_JSON").ok().filter(|f| !f.is_empty())?;
+        match std::fs::read_to_string(&file).map_err(|e| e.to_string()).and_then(|text| serde_json::from_str::<serde_json::Value>(&text).map_err(|e| e.to_string())) {
+            Ok(value) => Some(Themes::from_value(&value)),
+            Err(error) => { eprintln!("ATM_THEME_JSON {file}: {error}"); None }
+        }
+    }).as_ref()
 }
 
 fn perf_enabled() -> bool {
@@ -105,12 +140,12 @@ fn system_reduced_motion() -> bool {
 pub(super) struct Perf { frames: u32, total: f64, max: f64 }
 
 impl Perf {
-    fn add(&mut self, theme: Theme, ms: f64) {
+    fn add(&mut self, theme: &str, ms: f64) {
         self.frames += 1;
         self.total += ms;
         self.max = self.max.max(ms);
         if self.frames >= 120 {
-            eprintln!("theme perf ({}): {} frames, avg {:.3} ms, max {:.3} ms", theme.key(), self.frames, self.total / self.frames as f64, self.max);
+            eprintln!("theme perf ({}): {} frames, avg {:.3} ms, max {:.3} ms", theme, self.frames, self.total / self.frames as f64, self.max);
             *self = Perf::default();
         }
     }
