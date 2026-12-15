@@ -557,9 +557,10 @@ $('btn-live').onclick = (event) =>
     }
   });
 
-// ---------- Special themes (seasonal effects of the launchers, see admin-panel/themes.js) ----------
+// ---------- Special themes (design/THEMES-V2.md, server side in admin-panel/themes.js) ----------
+// One list of every theme in priority order (the launcher shows the first enabled one), built-in and custom
+// themes mixed. Each change is applied on screen at once, then saved (one request at a time, in order).
 
-// Same order and defaults as the server; priority = the theme a launcher shows when several are on.
 const THEMES = [
   { key: 'winter', label: 'Hiver', emoji: '❄️', description: 'Aurores, neige qui s\'accumule, givre et bouton JOUER glacé.', default: true },
   { key: 'christmas', label: 'Noël', emoji: '🎄', description: 'Neige douce, guirlande lumineuse en haut et étoiles dorées.', default: false },
@@ -570,80 +571,820 @@ const THEMES = [
   { key: 'halloween', label: 'Halloween', emoji: '🎃', description: 'Chauves-souris, brume violette et orange, lueur de la lune.', default: false },
 ];
 const THEME_PRIORITY = ['halloween', 'christmas', 'easter', 'winter', 'fall', 'summer', 'spring'];
-const themeState = () => Object.fromEntries(THEMES.map((t) => [t.key, typeof pack.themes?.[t.key] === 'boolean' ? pack.themes[t.key] : t.default]));
-let themeQueue = Promise.resolve(); // one save at a time, so answers can't arrive out of order
+const builtinTheme = (id) => THEMES.find((t) => t.key === id);
 
-function buildThemeList() {
-  $('theme-list').replaceChildren(
-    ...THEMES.map((theme) => {
-      const id = `theme-${theme.key}`;
-      const input = el('input', { type: 'checkbox', id, role: 'switch' });
-      // name = the title only (the description is read once, as the description)
-      input.setAttribute('aria-labelledby', `${id}-name`);
-      input.setAttribute('aria-describedby', `${id}-desc`);
-      input.dataset.theme = theme.key;
-      // While a save runs the switch stays enabled (disabling it would drop the keyboard focus); clicks are ignored.
-      input.onclick = (event) => {
-        if (input.closest('.theme-item').classList.contains('is-saving')) event.preventDefault();
-      };
-      input.onchange = () => saveTheme(theme, input);
-      return el('li', { className: 'theme-item', dataset: { theme: theme.key } }, [
-        el('span', { className: 'theme-emoji', textContent: theme.emoji }),
-        el('label', { className: 'theme-text', htmlFor: id }, [
-          el('strong', { id: `${id}-name`, textContent: theme.label }),
-          el('span', { className: 'theme-desc', id: `${id}-desc`, textContent: theme.description }),
-        ]),
-        el('span', { className: 'theme-spinner' }),
-        el('span', { className: 'switch' }, [input, el('span')]),
-      ]);
-    }),
-  );
-  $('theme-list').querySelectorAll('.theme-emoji, .theme-spinner, .switch > span').forEach((node) => node.setAttribute('aria-hidden', 'true'));
+const KIND_LABELS = {
+  snow: 'Neige', petals: 'Pétales', leaves: 'Feuilles', confetti: 'Confettis', eggs: 'Œufs', stars: 'Étoiles',
+  sparkles: 'Étincelles', fireflies: 'Lucioles', bats: 'Chauves-souris', embers: 'Braises', image: 'Image',
+};
+const LAYER_LABELS = { particles: 'Particules', garland: 'Guirlande', fog: 'Brume', glow: 'Lueur (soleil)', moon: 'Lune', aurora: 'Aurore' };
+const DIRECTION_LABELS = { down: 'Vers le bas', up: 'Vers le haut', left: 'Vers la gauche', right: 'Vers la droite', float: 'Flottement libre' };
+const MAX_LAYERS = 8;
+const MAX_COLORS = 6;
+const MAX_ASSET_SIZE = 256 * 1024;
+const layerLabel = (layer) => {
+  if (layer.type !== 'particles') return LAYER_LABELS[layer.type];
+  if (layer.kind === 'image') return layer.emoji ? `Émoji ${layer.emoji}` : 'Image';
+  return KIND_LABELS[layer.kind];
+};
+
+// Approximate look of each built-in theme, for « Dupliquer » (the launchers draw the built-ins by hand).
+const P = (kind, extra) => ({ type: 'particles', kind, colors: [], count: 80, size: [6, 12], speed: 1, wind: 0, direction: 'down', spin: false, sway: 0.3, opacity: 1, ...extra });
+const BUILTIN_LOOKS = {
+  winter: { accent: '#7cc4ff', tint: '#0b2a66', tintStrength: 0.2, layers: [
+    { type: 'aurora', colors: ['#3ddc84', '#7cc4ff'] },
+    P('snow', { count: 140, size: [2, 6], speed: 0.8, wind: 0.1, sway: 0.4, opacity: 0.9 }),
+  ] },
+  christmas: { accent: '#e8384f', tint: '#0f3d26', tintStrength: 0.15, layers: [
+    P('snow', { count: 110, size: [2, 5], speed: 0.6, sway: 0.4, opacity: 0.85 }),
+    P('stars', { colors: ['#ffd26e'], count: 25, size: [6, 12], speed: 0.2, direction: 'float', sway: 0.1 }),
+    { type: 'garland', colors: ['#ff4d5e', '#3ddc84', '#ffd24d', '#5ab4ff', '#ff8a3d'] },
+  ] },
+  easter: { accent: '#ff9fbf', tint: '#ffc4d6', tintStrength: 0.12, layers: [
+    P('confetti', { colors: ['#ffc4d6', '#c3f0d6', '#fff1a8', '#cbd6ff', '#e6cdff', '#ffd9b8'], count: 70, size: [5, 10], speed: 0.4, direction: 'float', spin: true, sway: 0.5, opacity: 0.85 }),
+    P('eggs', { count: 12, size: [16, 26], speed: 0.5, sway: 0.2 }),
+  ] },
+  spring: { accent: '#f9a9c6', tint: '#ffd9e6', tintStrength: 0.1, layers: [
+    P('petals', { count: 80, size: [8, 14], speed: 0.8, wind: 0.25, spin: true, sway: 0.6, opacity: 0.95 }),
+  ] },
+  summer: { accent: '#ffb347', tint: '#ff9a3d', tintStrength: 0.12, layers: [
+    { type: 'glow', corner: 'top-right', color: '#ffd27a', rays: true },
+    P('fireflies', { count: 55, size: [4, 8], speed: 0.6, direction: 'float', sway: 0.4, opacity: 0.9 }),
+  ] },
+  fall: { accent: '#e8762b', tint: '#6a3f1b', tintStrength: 0.15, layers: [
+    P('leaves', { count: 42, size: [14, 24], speed: 0.9, wind: 0.4, spin: true, sway: 0.6 }),
+  ] },
+  halloween: { accent: '#ff8a1f', tint: '#2a0f3d', tintStrength: 0.3, layers: [
+    { type: 'moon' },
+    { type: 'fog', color: '#9650dc', opacity: 0.45 },
+    P('bats', { count: 18, size: [18, 30], speed: 0.9, direction: 'right', wind: 0, sway: 0.5 }),
+    P('embers', { count: 30, size: [3, 6], speed: 0.6, direction: 'up', sway: 0.4, opacity: 0.9 }),
+  ] },
+};
+
+let themeQueue = Promise.resolve(); // one save at a time, so answers can't arrive out of order
+let themeAssets = null; // [{ path, size, usedBy }] from GET /api/theme-assets
+let themeAssetMax = 40;
+let themeListSignature = '';
+
+// The same rules as themes.js (sanitize/activeTheme), on what the server sent.
+function themeData() {
+  const source = pack.themes || {};
+  const data = {};
+  for (const t of THEMES) data[t.key] = typeof source[t.key] === 'boolean' ? source[t.key] : t.default;
+  data.custom = Array.isArray(source.custom) ? source.custom : [];
+  const known = new Set([...THEMES.map((t) => t.key), ...data.custom.map((c) => c.id)]);
+  const order = [];
+  for (const id of Array.isArray(source.order) ? source.order : []) if (known.has(id) && !order.includes(id)) order.push(id);
+  for (const id of [...THEME_PRIORITY, ...data.custom.map((c) => c.id)]) if (!order.includes(id)) order.push(id);
+  data.order = order;
+  return data;
+}
+const themeEnabled = (data, id) => (builtinTheme(id) ? data[id] : Boolean(data.custom.find((c) => c.id === id)?.enabled));
+const themeLabel = (data, id) => builtinTheme(id)?.label || data.custom.find((c) => c.id === id)?.name || id;
+const activeThemeId = (data) => data.order.find((id) => themeEnabled(data, id)) || null;
+
+function themeIcon(data, id) {
+  const builtin = builtinTheme(id);
+  if (builtin) return el('span', { className: 'theme-emoji', textContent: builtin.emoji });
+  const theme = data.custom.find((c) => c.id === id);
+  const emoji = theme.layers.find((l) => l.emoji);
+  const image = theme.layers.find((l) => l.kind === 'image');
+  const node = el('span', { className: 'theme-emoji custom' });
+  if (emoji) node.textContent = emoji.emoji;
+  else if (image) node.append(el('img', { src: `/${image.image}`, alt: '', width: 26, height: 26, loading: 'lazy' }));
+  else node.append(el('i', { className: 'swatch' }));
+  if (theme.accent) node.style.setProperty('--swatch', theme.accent);
+  return node;
+}
+
+function themeDescription(data, id) {
+  const builtin = builtinTheme(id);
+  if (builtin) return builtin.description;
+  const theme = data.custom.find((c) => c.id === id);
+  if (!theme.layers.length) return 'Personnalisé · aucun calque';
+  const names = [...new Set(theme.layers.map(layerLabel))];
+  return `Personnalisé · ${names.join(', ')}`;
 }
 
 function renderThemes() {
-  if (!$('theme-list').children.length) buildThemeList();
-  const state = themeState();
-  for (const input of $('theme-list').querySelectorAll('input[data-theme]')) {
-    const item = input.closest('.theme-item');
-    if (item.classList.contains('is-saving')) continue; // the switch already shows what is being saved
-    input.checked = state[input.dataset.theme];
-    item.classList.toggle('on', input.checked);
-  }
-  const shown = THEME_PRIORITY.find((key) => state[key]);
-  const count = THEMES.filter((t) => state[t.key]).length;
+  const data = themeData();
+  const signature = JSON.stringify(data);
+  if (signature === themeListSignature && $('theme-list').children.length) return;
+  themeListSignature = signature;
+  // Keep the keyboard focus on the same control of the same theme across the rebuild.
+  const focused = document.activeElement?.closest?.('#theme-list [data-id]');
+  const focus = focused && { id: focused.dataset.id, act: document.activeElement.dataset.act };
+
+  const active = activeThemeId(data);
+  const count = data.order.filter((id) => themeEnabled(data, id)).length;
   const badge = $('themes-active');
-  badge.className = `badge ${shown ? 'on' : 'off'}`;
-  badge.textContent = shown
-    ? `${count > 1 ? `${count} activés · affiché : ` : 'Activé : '}${THEMES.find((t) => t.key === shown).label}`
-    : 'Aucun thème';
+  badge.className = `badge ${active ? 'on' : 'off'}`;
+  badge.textContent = active
+    ? `${count > 1 ? `${count} activés · affiché : ` : 'Affiché : '}${themeLabel(data, active)}`
+    : 'Aucun thème activé';
+
+  const total = data.order.length;
+  $('theme-list').replaceChildren(
+    ...data.order.map((id, index) => {
+      const builtin = builtinTheme(id);
+      const name = themeLabel(data, id);
+      const on = themeEnabled(data, id);
+      const dom = `theme-${id}`;
+      const input = el('input', { type: 'checkbox', id: dom, role: 'switch', checked: on });
+      input.dataset.act = 'toggle';
+      input.setAttribute('aria-labelledby', `${dom}-name`);
+      input.setAttribute('aria-describedby', `${dom}-desc`);
+      input.onchange = () => toggleTheme(id, input.checked);
+      const up = el('button', { className: 'btn ghost small icon-only move', ariaLabel: `Monter ${name} (position ${index + 1} sur ${total})`, disabled: index === 0, onclick: () => moveTheme(id, -1) }, [icon('up')]);
+      const down = el('button', { className: 'btn ghost small icon-only move', ariaLabel: `Descendre ${name} (position ${index + 1} sur ${total})`, disabled: index === total - 1, onclick: () => moveTheme(id, 1) }, [icon('down')]);
+      up.dataset.act = 'up';
+      down.dataset.act = 'down';
+      const actions = builtin
+        ? [el('button', { className: 'btn ghost small', onclick: () => duplicateBuiltin(id), ariaLabel: `Dupliquer ${name}` }, [icon('copy'), document.createTextNode('Dupliquer')])]
+        : [
+            el('button', { className: 'btn ghost small', onclick: () => openThemeEditor(data.custom.find((c) => c.id === id)), ariaLabel: `Modifier ${name}` }, [icon('edit'), document.createTextNode('Modifier')]),
+            el('button', { className: 'btn danger small icon-only', onclick: () => deleteCustomTheme(id), ariaLabel: `Supprimer ${name}` }, [icon('trash')]),
+          ];
+      actions.forEach((button, i) => (button.dataset.act = `action-${i}`));
+      const handle = el('span', { className: 'theme-handle', title: 'Glisser pour changer l\'ordre' }, [icon('grip')]);
+      handle.setAttribute('aria-hidden', 'true');
+      const li = el('li', { className: `theme-item${on ? ' on' : ''}${id === active ? ' shown' : ''}`, dataset: { id } }, [
+        handle,
+        el('span', { className: 'theme-rank', textContent: String(index + 1) }),
+        themeIcon(data, id),
+        el('label', { className: 'theme-text', htmlFor: dom }, [
+          el('span', { className: 'theme-name' }, [
+            el('strong', { id: `${dom}-name`, textContent: name }),
+            ...(id === active ? [el('span', { className: 'badge on', textContent: 'affiché' })] : []),
+            ...(!builtin ? [el('span', { className: 'badge sky', textContent: 'perso' })] : []),
+          ]),
+          el('span', { className: 'theme-desc', id: `${dom}-desc`, textContent: themeDescription(data, id) }),
+        ]),
+        el('span', { className: 'theme-ctrl' }, [
+          el('span', { className: 'theme-moves' }, [up, down]),
+          el('span', { className: 'theme-actions' }, actions),
+          el('span', { className: 'switch' }, [input, el('span', { ariaHidden: 'true' })]),
+        ]),
+      ]);
+      li.querySelector('.switch > span').setAttribute('aria-hidden', 'true');
+      li.querySelector('.theme-rank').setAttribute('aria-hidden', 'true');
+      li.querySelector('.theme-emoji').setAttribute('aria-hidden', 'true');
+      setupThemeDrag(li, handle);
+      return li;
+    }),
+  );
+  if (focus) {
+    const row = $('theme-list').querySelector(`[data-id="${CSS.escape(focus.id)}"]`);
+    let target = row?.querySelector(`[data-act="${focus.act}"]`);
+    if (target?.disabled) target = row.querySelector(`[data-act="${focus.act === 'up' ? 'down' : 'up'}"]`);
+    (target || row?.querySelector('input'))?.focus();
+  }
+  if (!themeAssets) loadThemeAssets();
 }
 
-function saveTheme(theme, input) {
-  const enabled = input.checked;
-  const item = input.closest('.theme-item');
-  item.classList.add('is-saving');
-  item.classList.toggle('on', enabled);
-  input.setAttribute('aria-busy', 'true');
-  themeQueue = themeQueue.then(async () => {
+// Applies `mutate` to pack.themes on screen at once, then saves with `request`; restores it if the save fails.
+function commitThemes(mutate, request, { ok, failed }) {
+  const before = structuredClone(pack.themes || {});
+  const data = themeData();
+  mutate(data);
+  pack.themes = data;
+  renderThemes();
+  const run = themeQueue.then(async () => {
     try {
-      ({ pack } = await api('PUT', '/api/themes', { key: theme.key, enabled }));
+      const result = await request();
+      pack = result.pack;
       $('themes-error').hidden = true;
-      toast(`Thème ${theme.label} ${enabled ? 'activé' : 'désactivé'}`);
+      if (ok) toast(ok);
+      return result;
     } catch (err) {
-      input.checked = !enabled;
+      pack.themes = before;
       const reason = err.status ? err.message : 'impossible de joindre le serveur, réessaie dans un instant';
-      // the details stay in the card's callout; the toast only says it failed
-      $('themes-error').textContent = `Le thème ${theme.label} n'a pas pu être ${enabled ? 'activé' : 'désactivé'} : ${reason}.`.replace(/\.\.$/, '.');
+      $('themes-error').textContent = `${failed} : ${reason}.`.replace(/\.\.$/, '.');
       $('themes-error').hidden = false;
-      toast(`Thème ${theme.label} : échec de l'enregistrement`, true);
+      toast(`${failed}.`, true);
+      throw err;
     } finally {
-      item.classList.remove('is-saving');
-      input.removeAttribute('aria-busy');
       renderThemes();
+      renderThemeAssets();
+    }
+  });
+  themeQueue = run.catch(() => {});
+  return run;
+}
+
+function toggleTheme(id, enabled) {
+  const name = themeLabel(themeData(), id);
+  commitThemes(
+    (data) => {
+      if (builtinTheme(id)) data[id] = enabled;
+      else data.custom = data.custom.map((c) => (c.id === id ? { ...c, enabled } : c));
+    },
+    () => api('PUT', '/api/themes', { key: id, enabled }),
+    { ok: `Thème ${name} ${enabled ? 'activé' : 'désactivé'}`, failed: `Le thème ${name} n'a pas pu être ${enabled ? 'activé' : 'désactivé'}` },
+  ).catch(() => {});
+}
+
+function saveThemeOrder(order, message) {
+  commitThemes(
+    (data) => (data.order = order),
+    () => api('PUT', '/api/themes', { order }),
+    { ok: null, failed: 'L\'ordre des thèmes n\'a pas pu être enregistré' },
+  ).catch(() => {});
+  $('theme-move-status').textContent = message;
+}
+
+function moveTheme(id, delta) {
+  const data = themeData();
+  const order = [...data.order];
+  const from = order.indexOf(id);
+  const to = from + delta;
+  if (from < 0 || to < 0 || to >= order.length) return;
+  order.splice(from, 1);
+  order.splice(to, 0, id);
+  saveThemeOrder(order, `${themeLabel(data, id)} : position ${to + 1} sur ${order.length}`);
+}
+
+// Drag and drop with the grip (mouse); the ▲▼ buttons do the same with the keyboard or on a phone.
+let draggedTheme = null;
+function setupThemeDrag(li, handle) {
+  handle.onpointerdown = () => (li.draggable = true);
+  li.ondragstart = (event) => {
+    draggedTheme = li.dataset.id;
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', draggedTheme);
+    li.classList.add('dragging');
+  };
+  li.ondragend = () => {
+    li.draggable = false;
+    draggedTheme = null;
+    document.querySelectorAll('.theme-item').forEach((row) => row.classList.remove('dragging', 'drop-before', 'drop-after'));
+  };
+  li.ondragover = (event) => {
+    if (!draggedTheme || draggedTheme === li.dataset.id) return;
+    event.preventDefault();
+    const after = event.clientY > li.getBoundingClientRect().top + li.offsetHeight / 2;
+    li.classList.toggle('drop-after', after);
+    li.classList.toggle('drop-before', !after);
+  };
+  li.ondragleave = () => li.classList.remove('drop-before', 'drop-after');
+  li.ondrop = (event) => {
+    event.preventDefault();
+    const id = draggedTheme;
+    const after = li.classList.contains('drop-after');
+    li.classList.remove('drop-before', 'drop-after');
+    if (!id || id === li.dataset.id) return;
+    const data = themeData();
+    const order = data.order.filter((x) => x !== id);
+    order.splice(order.indexOf(li.dataset.id) + (after ? 1 : 0), 0, id);
+    saveThemeOrder(order, `${themeLabel(data, id)} : position ${order.indexOf(id) + 1} sur ${order.length}`);
+  };
+}
+
+async function deleteCustomTheme(id) {
+  const data = themeData();
+  const name = themeLabel(data, id);
+  const sure = await ask({
+    title: `Supprimer le thème « ${name} » ?`,
+    message: 'Les launchers ne l\'afficheront plus. Ses images restent dans « Images téléversées » (tu peux les supprimer ensuite).',
+    confirm: 'Supprimer',
+    danger: true,
+  });
+  if (!sure) return;
+  commitThemes(
+    (d) => {
+      d.custom = d.custom.filter((c) => c.id !== id);
+      d.order = d.order.filter((x) => x !== id);
+    },
+    () => api('DELETE', `/api/themes/custom?id=${encodeURIComponent(id)}`),
+    { ok: `Thème ${name} supprimé`, failed: `Le thème ${name} n'a pas pu être supprimé` },
+  ).catch(() => {});
+}
+
+function duplicateBuiltin(id) {
+  const look = structuredClone(BUILTIN_LOOKS[id]);
+  openThemeEditor({ name: `${builtinTheme(id).label} (copie)`, enabled: false, ...look }, { fromBuiltin: id });
+}
+
+// ---------- Uploaded theme images ----------
+
+async function loadThemeAssets() {
+  themeAssets = themeAssets || [];
+  try {
+    const result = await api('GET', '/api/theme-assets');
+    themeAssets = result.assets;
+    themeAssetMax = result.max;
+  } catch {
+    themeAssets = null;
+  }
+  renderThemeAssets();
+}
+
+function renderThemeAssets() {
+  if (!themeAssets) return;
+  // Who uses each image, from the current themes (also right after an unsaved removal in the list).
+  const used = new Map();
+  for (const theme of themeData().custom) {
+    for (const layer of theme.layers) if (layer.kind === 'image') used.set(layer.image, [...new Set([...(used.get(layer.image) || []), theme.name])]);
+  }
+  $('theme-assets-count').textContent = `${themeAssets.length} / ${themeAssetMax}`;
+  $('theme-assets-list').replaceChildren(
+    ...(themeAssets.length
+      ? themeAssets.map((asset) => {
+          const users = used.get(asset.path) || [];
+          return el('li', { className: 'asset' }, [
+            el('img', { src: `/${asset.path}`, alt: '', width: 56, height: 56, loading: 'lazy' }),
+            el('span', { className: 'asset-meta' }, [
+              el('strong', { textContent: formatSize(asset.size) }),
+              el('span', { className: 'hint', textContent: users.length ? `Utilisée : ${users.join(', ')}` : 'Inutilisée' }),
+            ]),
+            users.length
+              ? el('span')
+              : el('button', { className: 'btn danger small icon-only', ariaLabel: `Supprimer l'image de ${formatSize(asset.size)}`, onclick: (event) => deleteThemeAsset(asset, event.currentTarget) }, [icon('trash')]),
+          ]);
+        })
+      : [el('li', { className: 'hint asset-empty', textContent: 'Aucune image pour l\'instant.' })]),
+  );
+  if (themeEditor.open) renderLayers();
+}
+
+async function deleteThemeAsset(asset, button) {
+  const sure = await ask({ title: 'Supprimer cette image ?', message: 'Elle n\'est utilisée par aucun thème.', confirm: 'Supprimer', danger: true });
+  if (!sure) return;
+  await busy(button, async () => {
+    try {
+      const result = await api('DELETE', `/api/theme-assets?path=${encodeURIComponent(asset.path)}`);
+      themeAssets = result.assets;
+      renderThemeAssets();
+      toast('Image supprimée');
+      $('theme-assets').querySelector('summary').focus();
+    } catch (err) {
+      toast(err.message, true);
     }
   });
 }
+
+// Makes an image fit the limits (256 Ko, PNG / WebP / JPEG): too big or another format -> redrawn smaller in WebP.
+async function prepareThemeImage(file) {
+  const okType = ['image/png', 'image/webp', 'image/jpeg'].includes(file.type);
+  if (okType && file.size <= MAX_ASSET_SIZE) return { blob: file, resized: false };
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    throw new Error('Ce fichier n\'est pas une image lisible (PNG, WebP ou JPEG)');
+  }
+  for (const edge of [512, 384, 256, 192, 128]) {
+    const ratio = Math.min(1, edge / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * ratio));
+    canvas.height = Math.max(1, Math.round(bitmap.height * ratio));
+    canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/webp', 0.9));
+    if (blob && blob.size <= MAX_ASSET_SIZE) return { blob, resized: true };
+  }
+  throw new Error('Image trop grosse, même réduite (256 Ko maximum)');
+}
+
+async function uploadThemeImage(blob) {
+  const result = await api('POST', '/api/theme-assets', blob, true);
+  themeAssets = result.assets;
+  themeAssetMax = result.max;
+  renderThemeAssets();
+  return result.path;
+}
+
+// An emoji drawn in a 128x128 PNG (the launchers then never need an emoji font).
+function emojiToPng(emoji) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '104px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "Twemoji Mozilla", sans-serif';
+  ctx.fillText(emoji, 64, 70);
+  // Nothing drawn (no emoji font on this device): refuse instead of uploading an empty image.
+  const pixels = ctx.getImageData(0, 0, 128, 128).data;
+  let visible = false;
+  for (let i = 3; i < pixels.length; i += 4) if (pixels[i] > 0) { visible = true; break; }
+  if (!visible) return Promise.reject(new Error('Cet émoji ne peut pas être dessiné sur cet appareil'));
+  return new Promise((resolve, reject) => canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('Image impossible à créer'))), 'image/png'));
+}
+
+// ---------- Theme editor (custom themes) ----------
+
+const themeEditor = { open: false, draft: null, initial: '', preview: null };
+
+function openThemeEditor(theme = null, { fromBuiltin = null } = {}) {
+  const base = theme || { name: '', enabled: false, tintStrength: 0.3, layers: [P('confetti', { count: 120, size: [6, 12], spin: true, sway: 0.5, opacity: 0.9 })] };
+  const draft = structuredClone(base);
+  draft.layers = (draft.layers || []).map((layer) => ({ ...layer }));
+  draft.tintStrength = typeof draft.tintStrength === 'number' ? draft.tintStrength : 0.3;
+  themeEditor.draft = draft;
+  themeEditor.initial = JSON.stringify(draft);
+  themeEditor.open = true;
+  themeEditor.opener = document.activeElement;
+  $('te-title').textContent = draft.id ? `Modifier « ${draft.name} »` : fromBuiltin ? `Copie de « ${builtinTheme(fromBuiltin).label} »` : 'Nouveau thème';
+  $('te-name').value = draft.name || '';
+  $('te-accent-on').checked = Boolean(draft.accent);
+  $('te-accent').value = draft.accent || '#3ddc84';
+  $('te-accent').disabled = !draft.accent;
+  $('te-tint-on').checked = Boolean(draft.tint);
+  $('te-tint').value = draft.tint || '#0b2a66';
+  $('te-tint').disabled = !draft.tint;
+  $('te-tint-strength').value = String(draft.tintStrength);
+  $('te-tint-strength').disabled = !draft.tint;
+  $('te-tint-strength-out').textContent = `${Math.round(draft.tintStrength * 100)} %`;
+  $('te-error').hidden = true;
+  renderLayers();
+  $('theme-editor').showModal();
+  if (!themeEditor.preview) themeEditor.preview = window.ThemePreview.create($('te-preview'), () => themeEditor.draft);
+  themeEditor.preview.start();
+  $('te-name').focus();
+  if (!themeAssets) loadThemeAssets();
+}
+
+function closeThemeEditor() {
+  themeEditor.open = false;
+  themeEditor.preview?.stop();
+  if ($('theme-editor').open) $('theme-editor').close();
+  themeEditor.opener?.focus?.();
+}
+
+async function cancelThemeEditor() {
+  if (JSON.stringify(themeEditor.draft) !== themeEditor.initial) {
+    const sure = await ask({ title: 'Abandonner les modifications ?', message: 'Le thème ne sera pas enregistré.', confirm: 'Abandonner', danger: true });
+    if (!sure) return;
+  }
+  closeThemeEditor();
+}
+
+$('btn-theme-new').onclick = () => openThemeEditor();
+$('te-close').onclick = cancelThemeEditor;
+$('te-cancel').onclick = cancelThemeEditor;
+$('theme-editor').oncancel = (event) => {
+  event.preventDefault(); // Escape: same as « Annuler » (asks first when something changed)
+  cancelThemeEditor();
+};
+$('theme-editor').onclose = () => {
+  // Closed some other way (the browser can force-close a modal after repeated Escape): stop the preview.
+  if (themeEditor.open) {
+    themeEditor.open = false;
+    themeEditor.preview?.stop();
+  }
+};
+$('te-name').oninput = () => (themeEditor.draft.name = $('te-name').value);
+$('te-accent-on').onchange = () => {
+  $('te-accent').disabled = !$('te-accent-on').checked;
+  if ($('te-accent-on').checked) themeEditor.draft.accent = $('te-accent').value;
+  else delete themeEditor.draft.accent;
+};
+$('te-accent').oninput = () => (themeEditor.draft.accent = $('te-accent').value);
+$('te-tint-on').onchange = () => {
+  const on = $('te-tint-on').checked;
+  $('te-tint').disabled = !on;
+  $('te-tint-strength').disabled = !on;
+  if (on) themeEditor.draft.tint = $('te-tint').value;
+  else delete themeEditor.draft.tint;
+};
+$('te-tint').oninput = () => (themeEditor.draft.tint = $('te-tint').value);
+$('te-tint-strength').oninput = () => {
+  themeEditor.draft.tintStrength = Number($('te-tint-strength').value);
+  $('te-tint-strength-out').textContent = `${Math.round(themeEditor.draft.tintStrength * 100)} %`;
+};
+
+function newLayer(type) {
+  switch (type) {
+    case 'particles': return P('snow', { count: 100, size: [3, 7], sway: 0.4 });
+    case 'image': return P('image', { image: '', count: 25, size: [24, 40], speed: 0.8 });
+    case 'emoji': return P('image', { image: '', emoji: '', count: 25, size: [24, 40], speed: 0.8, spin: true });
+    case 'garland': return { type: 'garland', colors: [] };
+    case 'fog': return { type: 'fog', color: '#b48cff', opacity: 0.4 };
+    case 'glow': return { type: 'glow', corner: 'top-right', color: '#ffd27a', rays: true };
+    case 'moon': return { type: 'moon' };
+    case 'aurora': return { type: 'aurora', colors: [] };
+    default: return null;
+  }
+}
+
+$('te-add').onclick = () => {
+  const layers = themeEditor.draft.layers;
+  if (layers.length >= MAX_LAYERS) return toast(`${MAX_LAYERS} calques maximum par thème`, 'warn');
+  const type = $('te-add-type').value;
+  layers.push(newLayer(type));
+  renderLayers();
+  $('te-status').textContent = `Calque ${layers.length} ajouté : ${$('te-add-type').selectedOptions[0].textContent}`;
+  const last = $('te-layers').lastElementChild;
+  last?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  last?.querySelector('input, select, textarea, label.drop-zone')?.focus();
+};
+
+// Small form controls for the layer editor (each one writes into the draft; the preview reads the draft).
+let controlId = 0;
+const nextId = () => `te-c${++controlId}`;
+
+function rangeControl(label, layer, key, { min, max, step, format }) {
+  const id = nextId();
+  const out = el('output', { htmlFor: id, textContent: format(layer[key]) });
+  const input = el('input', { type: 'range', id, min, max, step, value: String(layer[key]) });
+  input.oninput = () => {
+    layer[key] = Number(input.value);
+    out.textContent = format(layer[key]);
+  };
+  return el('div', { className: 'field range-field' }, [el('label', { htmlFor: id }, [document.createTextNode(label), out]), input]);
+}
+
+function selectControl(label, layer, key, options, onChange) {
+  const id = nextId();
+  const select = el('select', { id }, Object.entries(options).map(([value, text]) => el('option', { value, textContent: text, selected: layer[key] === value })));
+  select.onchange = () => {
+    layer[key] = select.value;
+    onChange?.();
+  };
+  return el('div', { className: 'field' }, [el('label', { htmlFor: id, textContent: label }), select]);
+}
+
+function colorControl(label, layer, key) {
+  const id = nextId();
+  const input = el('input', { type: 'color', id, value: layer[key] || '#ffffff' });
+  input.oninput = () => (layer[key] = input.value);
+  return el('div', { className: 'field' }, [el('label', { htmlFor: id, textContent: label }), input]);
+}
+
+function checkControl(label, layer, key) {
+  const input = el('input', { type: 'checkbox', checked: Boolean(layer[key]) });
+  input.onchange = () => (layer[key] = input.checked);
+  return el('label', { className: 'check' }, [input, el('span', { textContent: label })]);
+}
+
+function colorsControl(layer, hint) {
+  const list = el('div', { className: 'color-list' });
+  const draw = () => {
+    list.replaceChildren(
+      ...layer.colors.map((value, i) => {
+        const input = el('input', { type: 'color', value, ariaLabel: `Couleur ${i + 1}` });
+        input.oninput = () => (layer.colors[i] = input.value);
+        const remove = el('button', { className: 'swatch-remove', ariaLabel: `Retirer la couleur ${i + 1}`, onclick: () => {
+          layer.colors.splice(i, 1);
+          draw();
+          (list.querySelector('.swatch-remove') || list.querySelector('.swatch-add'))?.focus();
+        } }, [icon('close')]);
+        return el('span', { className: 'swatch-item' }, [input, remove]);
+      }),
+      ...(layer.colors.length < MAX_COLORS
+        ? [el('button', { className: 'swatch-add', ariaLabel: 'Ajouter une couleur', onclick: () => {
+            layer.colors.push(layer.colors[layer.colors.length - 1] || '#ffffff');
+            draw();
+            list.querySelectorAll('input[type=color]')[layer.colors.length - 1]?.focus();
+          } }, [icon('plus')])]
+        : []),
+    );
+  };
+  draw();
+  return el('div', { className: 'field full', role: 'group', ariaLabel: 'Couleurs' }, [
+    el('span', { textContent: `Couleurs (${MAX_COLORS} max)` }),
+    list,
+    el('span', { className: 'hint', textContent: hint }),
+  ]);
+}
+
+function sizeControl(layer) {
+  const make = (i, label) => {
+    const id = nextId();
+    const input = el('input', { type: 'number', id, min: 2, max: 96, step: 1, value: String(layer.size[i]), inputMode: 'numeric' });
+    input.onchange = () => {
+      const value = Math.min(96, Math.max(2, Math.round(Number(input.value) || layer.size[i])));
+      layer.size[i] = value;
+      if (layer.size[0] > layer.size[1]) layer.size[i === 0 ? 1 : 0] = value;
+      input.value = String(value);
+      input.closest('.size-row').querySelectorAll('input').forEach((node, j) => (node.value = String(layer.size[j])));
+    };
+    return el('label', { className: 'field', htmlFor: id }, [el('span', { textContent: label }), input]);
+  };
+  layer.size = [...layer.size];
+  return el('div', { className: 'size-row' }, [make(0, 'Taille min. (px)'), make(1, 'Taille max. (px)')]);
+}
+
+function imageControl(layer, index) {
+  const wrap = el('div', { className: 'field full image-pick' });
+  const fileId = nextId();
+  const file = el('input', { type: 'file', id: fileId, accept: 'image/png,image/webp,image/jpeg', className: 'visually-hidden' });
+  const status = el('span', { className: 'hint', role: 'status' });
+  const zone = el('label', { className: 'drop-zone small-drop', htmlFor: fileId }, [
+    file,
+    layer.image ? el('img', { src: `/${layer.image}`, alt: 'Image choisie', className: 'pick-thumb', width: 64, height: 64 }) : icon('upload', 'ic big'),
+    el('strong', { textContent: layer.image ? 'Remplacer l\'image' : 'Choisir une image' }),
+    el('span', { className: 'muted small', textContent: 'ou glisse-la ici · PNG, WebP ou JPEG, réduite automatiquement au besoin' }),
+    status,
+  ]);
+  const handle = async (files) => {
+    const chosen = files?.[0];
+    if (!chosen) return;
+    status.textContent = 'Téléversement...';
+    zone.classList.add('is-uploading');
+    try {
+      const { blob, resized } = await prepareThemeImage(chosen);
+      layer.image = await uploadThemeImage(blob);
+      delete layer.emoji;
+      toast(resized ? 'Image réduite et téléversée' : 'Image téléversée');
+      renderLayers(index, 'image');
+    } catch (err) {
+      status.textContent = err.message;
+      toast(err.message, true);
+    } finally {
+      zone.classList.remove('is-uploading');
+    }
+  };
+  file.onchange = () => handle(file.files);
+  setupDropZone(zone, handle);
+  wrap.append(el('span', { textContent: 'Image' }), zone);
+  // Reuse an image already uploaded.
+  const others = (themeAssets || []).filter((a) => a.path !== layer.image);
+  if (others.length) {
+    wrap.append(
+      el('span', { className: 'hint', textContent: 'Ou réutiliser une image téléversée :' }),
+      el('div', { className: 'asset-picks' }, others.slice(0, 12).map((asset) => el('button', {
+        className: 'asset-pick',
+        ariaLabel: `Utiliser l'image de ${formatSize(asset.size)}`,
+        onclick: () => {
+          layer.image = asset.path;
+          delete layer.emoji;
+          renderLayers(index, 'image');
+        },
+      }, [el('img', { src: `/${asset.path}`, alt: '', width: 40, height: 40, loading: 'lazy' })]))),
+    );
+  }
+  return wrap;
+}
+
+function emojiControl(layer, index) {
+  const id = nextId();
+  const input = el('input', { id, value: layer.emoji || '', placeholder: 'Ex. : 🎃', maxLength: 16, autocomplete: 'off', className: 'emoji-input' });
+  const status = el('span', { className: 'hint', role: 'status' });
+  const make = el('button', { className: 'btn ghost small', textContent: 'Créer l\'image' });
+  let running = false;
+  const run = async () => {
+    const emoji = [...input.value.trim()].slice(0, 8).join('');
+    if (!emoji) return (status.textContent = 'Tape ou colle un émoji.');
+    if (running || (emoji === layer.emoji && layer.image)) return;
+    running = true;
+    status.textContent = 'Création de l\'image...';
+    await busy(make, async () => {
+      try {
+        const path = await uploadThemeImage(await emojiToPng(emoji));
+        layer.image = path;
+        layer.emoji = emoji;
+        renderLayers(index, 'emoji');
+        toast(`Émoji ${emoji} prêt`);
+      } catch (err) {
+        status.textContent = err.message;
+        toast(err.message, true);
+      }
+    });
+    running = false;
+  };
+  make.onclick = run;
+  input.onchange = run;
+  input.onkeydown = (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      run();
+    }
+  };
+  const preview = layer.image ? el('img', { src: `/${layer.image}`, alt: `Image de l'émoji ${layer.emoji || ''}`.trim(), className: 'pick-thumb', width: 48, height: 48 }) : null;
+  return el('div', { className: 'field full' }, [
+    el('label', { htmlFor: id, textContent: 'Émoji (dessiné en image 128 × 128)' }),
+    el('div', { className: 'emoji-row' }, [input, make, ...(preview ? [preview] : [])]),
+    status,
+  ]);
+}
+
+function particleControls(layer, index) {
+  const fields = [];
+  if (layer.kind === 'image' && 'emoji' in layer) fields.push(emojiControl(layer, index));
+  else if (layer.kind === 'image') fields.push(imageControl(layer, index));
+  else {
+    const kinds = Object.fromEntries(Object.entries(KIND_LABELS).filter(([k]) => k !== 'image'));
+    fields.push(selectControl('Genre', layer, 'kind', kinds, () => renderLayers(index, 'kind')));
+    fields.push(colorsControl(layer, 'Aucune couleur : celles du genre choisi.'));
+  }
+  fields.push(
+    rangeControl('Nombre', layer, 'count', { min: 0, max: 300, step: 1, format: (v) => String(v) }),
+    sizeControl(layer),
+    rangeControl('Vitesse', layer, 'speed', { min: 0, max: 3, step: 0.05, format: (v) => `× ${v.toFixed(2).replace('.', ',')}` }),
+    rangeControl('Vent', layer, 'wind', { min: -1, max: 1, step: 0.05, format: (v) => (v === 0 ? 'aucun' : `${v < 0 ? '← ' : '→ '}${Math.round(Math.abs(v) * 100)} %`) }),
+    selectControl('Direction', layer, 'direction', DIRECTION_LABELS),
+    rangeControl('Balancement', layer, 'sway', { min: 0, max: 1, step: 0.05, format: (v) => `${Math.round(v * 100)} %` }),
+    rangeControl('Opacité', layer, 'opacity', { min: 0.05, max: 1, step: 0.05, format: (v) => `${Math.round(v * 100)} %` }),
+    checkControl('Rotation', layer, 'spin'),
+  );
+  return fields;
+}
+
+function layerControls(layer, index) {
+  switch (layer.type) {
+    case 'particles': return particleControls(layer, index);
+    case 'garland': return [colorsControl(layer, 'Aucune couleur : ampoules multicolores.')];
+    case 'aurora': return [colorsControl(layer, 'Aucune couleur : vert, bleu et violet.')];
+    case 'fog': return [colorControl('Couleur', layer, 'color'), rangeControl('Opacité', layer, 'opacity', { min: 0.05, max: 1, step: 0.05, format: (v) => `${Math.round(v * 100)} %` })];
+    case 'glow': return [
+      selectControl('Coin', layer, 'corner', { 'top-left': 'En haut à gauche', 'top-right': 'En haut à droite' }),
+      colorControl('Couleur', layer, 'color'),
+      checkControl('Rayons de lumière', layer, 'rays'),
+    ];
+    case 'moon': return [el('p', { className: 'hint', textContent: 'Aucun réglage : une lune et sa lueur en haut à droite.' })];
+    default: return [];
+  }
+}
+
+// Rebuilds the layer list; `focusIndex`/`focusWhat` put the focus back where it was.
+function renderLayers(focusIndex = null, focusWhat = null) {
+  const layers = themeEditor.draft.layers;
+  $('te-layer-count').textContent = `${layers.length} / ${MAX_LAYERS}`;
+  $('te-add').disabled = layers.length >= MAX_LAYERS;
+  const active = document.activeElement;
+  const activeLayer = active?.closest?.('.te-layer');
+  const keep = activeLayer && focusIndex === null && { index: Number(activeLayer.dataset.index), act: active.dataset.act };
+  $('te-layers').replaceChildren(
+    ...(layers.length
+      ? layers.map((layer, index) => {
+          const title = `${index + 1}. ${layerLabel(layer)}`;
+          const move = (delta) => {
+            const to = index + delta;
+            layers.splice(index, 1);
+            layers.splice(to, 0, layer);
+            renderLayers(to, delta < 0 ? 'up' : 'down');
+            $('te-status').textContent = `${layerLabel(layer)} : calque ${to + 1} sur ${layers.length}`;
+          };
+          const up = el('button', { className: 'btn ghost small icon-only', ariaLabel: `Monter le calque ${title}`, disabled: index === 0, onclick: () => move(-1) }, [icon('up')]);
+          const down = el('button', { className: 'btn ghost small icon-only', ariaLabel: `Descendre le calque ${title}`, disabled: index === layers.length - 1, onclick: () => move(1) }, [icon('down')]);
+          const remove = el('button', { className: 'btn danger small icon-only', ariaLabel: `Retirer le calque ${title}`, onclick: () => {
+            layers.splice(index, 1);
+            renderLayers(Math.min(index, layers.length - 1), 'remove');
+            $('te-status').textContent = `Calque ${layerLabel(layer)} retiré`;
+          } }, [icon('trash')]);
+          up.dataset.act = 'up';
+          down.dataset.act = 'down';
+          remove.dataset.act = 'remove';
+          const warn = layer.kind === 'image' && !layer.image
+            ? [el('p', { className: 'callout warn small', textContent: 'emoji' in layer ? 'Tape un émoji pour créer son image.' : 'Choisis une image pour ce calque.' })]
+            : [];
+          return el('li', { className: 'te-layer', dataset: { index: String(index) } }, [
+            el('div', { className: 'te-layer-head' }, [el('h4', { textContent: title }), el('span', { className: 'row' }, [up, down, remove])]),
+            ...warn,
+            el('div', { className: 'te-layer-body' }, layerControls(layer, index)),
+          ]);
+        })
+      : [el('li', { className: 'hint te-empty', textContent: 'Aucun calque : seuls l\'accent et la teinte s\'appliquent.' })]),
+  );
+  const restore = keep || (focusIndex !== null && { index: focusIndex, act: focusWhat });
+  if (restore) {
+    const row = $('te-layers').querySelector(`[data-index="${restore.index}"]`);
+    let target = row?.querySelector(`[data-act="${restore.act}"]`);
+    if (target?.disabled) target = row.querySelector(`[data-act="${restore.act === 'up' ? 'down' : 'up'}"]`);
+    if (restore.act === 'kind') target = row?.querySelector('select');
+    if (restore.act === 'image') target = row?.querySelector('label.drop-zone input');
+    if (restore.act === 'emoji') target = row?.querySelector('.emoji-input');
+    if (restore.act === 'remove' && !row) target = $('te-add');
+    (target || row?.querySelector('button'))?.focus();
+  }
+}
+
+$('te-form').onsubmit = async (event) => {
+  event.preventDefault();
+  const draft = themeEditor.draft;
+  const fail = (message, focus) => {
+    $('te-error').textContent = message;
+    $('te-error').hidden = false;
+    focus?.focus();
+  };
+  draft.name = $('te-name').value.trim();
+  if (!draft.name) return fail('Donne un nom au thème.', $('te-name'));
+  const missing = draft.layers.findIndex((l) => l.kind === 'image' && !l.image);
+  if (missing >= 0) return fail(`Calque ${missing + 1} : ${'emoji' in draft.layers[missing] ? 'crée l\'image de l\'émoji' : 'choisis une image'} ou retire ce calque.`, $('te-layers').children[missing]?.querySelector('input, button'));
+  $('te-error').hidden = true;
+  const body = structuredClone(draft);
+  body.layers = body.layers.map((layer) => {
+    const clean = { ...layer };
+    if (clean.kind === 'image') delete clean.colors;
+    if (clean.emoji === '') delete clean.emoji;
+    return clean;
+  });
+  await busy($('te-save'), async () => {
+    try {
+      const result = await api('POST', '/api/themes/custom', body);
+      pack = result.pack;
+      renderThemes();
+      renderThemeAssets();
+      closeThemeEditor();
+      toast(draft.id ? `Thème ${result.theme.name} enregistré` : `Thème ${result.theme.name} créé (désactivé : active-le dans la liste)`);
+      $('theme-list').querySelector(`[data-id="${CSS.escape(result.theme.id)}"] input`)?.focus();
+    } catch (err) {
+      fail(err.status ? err.message : 'Impossible de joindre le serveur, réessaie dans un instant.');
+    }
+  });
+};
 
 $('server-form').onsubmit = async (event) => {
   event.preventDefault();
