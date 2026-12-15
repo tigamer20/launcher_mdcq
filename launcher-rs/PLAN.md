@@ -49,9 +49,12 @@ release** `[dev_update] [2.0.0] ...` once everything works and the owner says go
   modpack install/sync, Minecraft launch, game stats, Discord, folder opening, settings, photo submission, and the
   basic Accueil / Nouvelles / Photos / Moi screens. Pause/resume/cancel are wired to `control.rs`.
 - UI includes a custom frameless title bar, home photo carousel, snow flake physics/ground piles, winter toggles,
-  beta controls, and first-run tutorial. The rebirth animation currently uses the eight storyboard cells from
-  `design/anim-final-frames.png`; this is a basic implementation, not yet the full continuous canvas animation in
-  `design/anim-final.html`.
+  beta controls, and first-run tutorial. The rebirth animation is the native egui port of `design/anim-final.html`
+  (`src/app/rebirth/`, progress in `rebirth-progress.md`), wired into `intro.rs`: assets built on a thread, locked
+  wait showing frame t=0, skip link, end card with "Faire le tour des nouveautés" / "Non merci", logo landing on the
+  real title-bar mark. Dev-only env vars: `ATM_REBIRTH_FREEZE=<seconds>` renders that fixed timeline time while the
+  intro is Rebirth (deterministic screenshots); `ATM_REBIRTH_PERF=1` prints frame build time (render + finish) to
+  stderr every 120 frames.
 - The Rust -> Electron fallback is wired on both sides. Release jobs now build `ATM-Electron-Setup.exe` and
   `ATM-Electron.AppImage` with SHA-256 files; verify those workflow builds in CI before a dev release.
 - Latest pushed commit: `87f1dcd` on `rust-launcher`. Recent validation: Linux and Windows GNU `cargo check` pass;
@@ -76,8 +79,8 @@ release** `[dev_update] [2.0.0] ...` once everything works and the owner says go
    repair/retry/solo actions, full profile/stats and news/photo presentation). Check the app visually at 1000x620.
 4. **Partial:** base snow movement, cursor wind/bounce, gold flakes and ground accumulation are ported. Still port
    accumulation on cards/buttons, button gust/shards, all winter palette choices and their unlock rules.
-5. **Partial:** tutorial/replay and storyboard timing work. Port the actual vector/particle animation from
-   `design/anim-final.html` rather than treating the storyboard sheet as the final animation.
+5. **Mostly done:** native rebirth animation ported and wired (see `rebirth-progress.md` for the remaining visual
+   differences against the browser reference; screenshots in `design/rebirth-shots/`).
 6. **Implemented, needs release validation:** both directions of the Electron bridge and named fallback assets.
    Verify Windows NSIS/AppImage output names and test switching both ways with a fake GitHub release.
 7. **Partial:** Rust tests (136 passed, 4 ignored) and Electron bridge tests (32/32) pass. Still run the Rust UI under

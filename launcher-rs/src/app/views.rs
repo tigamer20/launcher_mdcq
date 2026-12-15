@@ -26,6 +26,9 @@ impl LauncherApp {
         theme::gradient_rect(&painter, mark, 6.0, theme::GO, theme::GO_DARK);
         painter.text(mark.center(), Align2::CENTER_CENTER, "A", font(12.0, Weight::Black), theme::GO_INK);
         let name = painter.text(pos2(mark.right() + 9.0, bar.center().y), Align2::LEFT_CENTER, "All the Mod", font(15.0, Weight::Semi), theme::INK);
+        // Where the rebirth animation's logo lands.
+        self.anchors.insert("mark", mark);
+        self.anchors.insert("wordmark", name);
 
         // tabs
         let mut x = name.right() + 22.0;

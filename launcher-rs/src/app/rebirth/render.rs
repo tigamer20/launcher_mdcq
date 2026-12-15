@@ -31,6 +31,9 @@ struct Fr {
     iris_r: f32,
     full_new: bool,
     cu: f32,
+    /// Offset from the JS landing point (29,20) to the real title-bar mark, for the landing ping sparks.
+    land_dx: f32,
+    land_dy: f32,
 }
 
 impl Fr {
@@ -92,6 +95,8 @@ pub fn render(cv: &mut Canvas, a: &Assets, f: &Frame) -> Vec<Hit> {
         iris_r,
         full_new: iris_r >= 700.0,
         cu: t - T_WAVE,
+        land_dx: f.land[0] - 29.0,
+        land_dy: f.land[1] - 20.0,
     };
     // JS 320: night background (outside the iris only; nothing once the launcher is fully revealed)
     if !c.full_new {
@@ -865,7 +870,11 @@ fn particles(cv: &mut Canvas, a: &Assets, c: &Fr) {
     let spr = &a.tex.spr;
     cv.t0();
     cv.set_blend(Blend::Lighter);
-    for i in 0..p.ts.len() {
+    // JS 250: the 12 landing ping sparks (just before the last 110 title-kick particles) start at (29,20); move them
+    // to the real title-bar mark.
+    let np = p.ts.len();
+    let ping = np.saturating_sub(122)..np.saturating_sub(110);
+    for i in 0..np {
         let u = t - p.ts[i];
         if u < 0.0 {
             continue;
@@ -877,7 +886,11 @@ fn particles(cv: &mut Canvas, a: &Assets, c: &Fr) {
         let k = p.k[i];
         let f = (1.0 - (-k * u).exp()) / k;
         let mut x = p.x[i] + p.vx[i] * f;
-        let y = p.y[i] + p.vy[i] * f + p.g[i] * (u - f) / k;
+        let mut y = p.y[i] + p.vy[i] * f + p.g[i] * (u - f) / k;
+        if ping.contains(&i) {
+            x += c.land_dx;
+            y += c.land_dy;
+        }
         let sw = p.sw[i];
         if sw > 0.0 {
             x += (u * 2.2 + p.ph[i]).sin() * sw * u.min(1.0);

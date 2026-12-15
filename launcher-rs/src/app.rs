@@ -61,7 +61,7 @@ pub struct LauncherApp {
     viewer: Option<usize>,
     intro: Option<Intro>,
     rebirth_started: Option<f64>,
-    rebirth_frames: Vec<egui::TextureHandle>,
+    rebirth: intro::RebirthState,
     snow: winter::SnowField,
     /// Screen rectangles of the parts the tutorial points at.
     anchors: HashMap<&'static str, egui::Rect>,
@@ -118,7 +118,7 @@ impl LauncherApp {
         Self {
             state: State::default(), events, sender, tab: Tab::Home, settings, beta_key, discord, in_game: false, job: Job::None,
             account, login: None, login_error: None, installed: None, photos: HashMap::new(), loading_photos: HashSet::new(),
-            carousel: Carousel::default(), viewer: None, intro, rebirth_started: None, rebirth_frames: Vec::new(),
+            carousel: Carousel::default(), viewer: None, intro, rebirth_started: None, rebirth: Default::default(),
             snow: winter::SnowField::default(), anchors: HashMap::new(), loaded_at: None, started_at: None,
         }
     }

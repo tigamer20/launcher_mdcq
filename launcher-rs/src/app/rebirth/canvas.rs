@@ -465,11 +465,19 @@ impl Canvas {
             if poly.len() < 3 {
                 continue;
             }
-            if signed_area2(&poly) < 0.0 {
-                poly.reverse();
+            // A self-intersecting outline (e.g. the wing veil near the tip) is cut into simple loops at its crossings,
+            // which the non-zero rule fills (ear clipping a crossing ring leaves spikes).
+            for mut lp in split_simple(&poly) {
+                clean_ring(&mut lp);
+                if lp.len() < 3 {
+                    continue;
+                }
+                if signed_area2(&lp) < 0.0 {
+                    lp.reverse();
+                }
+                let n = lp.len();
+                self.fill_rings(&lp, &[(0, n)], &sp);
             }
-            let n = poly.len();
-            self.fill_rings(&poly, &[(0, n)], &sp);
         }
         self.sc_c = poly;
     }
@@ -1412,6 +1420,60 @@ fn quant_size(px: f32) -> f32 { (px * 2.0).round() / 2.0 }
 fn dedup(p: &mut Vec<Pos2>) { p.dedup_by(|a, b| a.distance(*b) < 1e-4); }
 
 /// Remove duplicate consecutive points and the closing duplicate.
+/// Proper crossing point of segments ab and cd (shared endpoints and touching do not count).
+fn seg_cross(a: Pos2, b: Pos2, c: Pos2, d: Pos2) -> Option<Pos2> {
+    let r = b - a;
+    let q = d - c;
+    let den = cross(r, q);
+    if den.abs() < 1e-9 {
+        return None;
+    }
+    let t = cross(c - a, q) / den;
+    let u = cross(c - a, r) / den;
+    let eps = 1e-5;
+    (t > eps && t < 1.0 - eps && u > eps && u < 1.0 - eps).then(|| a + r * t)
+}
+
+/// Cut a closed ring into simple loops at its self-crossings (a ring without crossings is returned as is).
+fn split_simple(ring: &[Pos2]) -> Vec<Vec<Pos2>> {
+    let mut out = Vec::new();
+    let mut work = vec![ring.to_vec()];
+    // Bounded: each split removes one crossing; pathological input falls back to plain ear clipping.
+    let mut budget = 64;
+    while let Some(r) = work.pop() {
+        let n = r.len();
+        let mut found = None;
+        if n >= 4 && budget > 0 {
+            'outer: for i in 0..n {
+                for j in i + 2..n {
+                    if i == 0 && j == n - 1 {
+                        continue;
+                    }
+                    if let Some(x) = seg_cross(r[i], r[(i + 1) % n], r[j], r[(j + 1) % n]) {
+                        found = Some((i, j, x));
+                        break 'outer;
+                    }
+                }
+            }
+        }
+        match found {
+            Some((i, j, x)) => {
+                budget -= 1;
+                // loop A: 0..=i, x, j+1..n ; loop B: x, i+1..=j
+                let mut a: Vec<Pos2> = r[..=i].to_vec();
+                a.push(x);
+                a.extend_from_slice(&r[j + 1..]);
+                let mut b = vec![x];
+                b.extend_from_slice(&r[i + 1..=j]);
+                work.push(a);
+                work.push(b);
+            }
+            None => out.push(r),
+        }
+    }
+    out
+}
+
 fn clean_ring(p: &mut Vec<Pos2>) {
     dedup(p);
     while p.len() > 1 && p[0].distance(p[p.len() - 1]) < 1e-4 {
@@ -1886,5 +1948,16 @@ mod perf {
         cv.fill_text("Bienvenue", 500.0, 300.0, 20.0, FontWeight::Semi, Align::Center, Rgba(1.0, 1.0, 1.0, 1.0));
         let shapes = cv.finish();
         assert!(matches!(shapes.last(), Some(Shape::Text(_))));
+    }
+
+    #[test]
+    fn bowtie_splits_into_two_loops() {
+        let ring = [pos2(0.0, 0.0), pos2(10.0, 10.0), pos2(10.0, 0.0), pos2(0.0, 10.0)];
+        let loops = split_simple(&ring);
+        assert_eq!(loops.len(), 2);
+        let area: f32 = loops.iter().map(|l| signed_area2(l).abs() / 2.0).sum();
+        assert!((area - 50.0).abs() < 1e-3, "{area}");
+        let square = [pos2(0.0, 0.0), pos2(10.0, 0.0), pos2(10.0, 10.0), pos2(0.0, 10.0)];
+        assert_eq!(split_simple(&square).len(), 1);
     }
 }

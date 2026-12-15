@@ -1,10 +1,9 @@
 //! First open after the update: locked launcher (3 s after loading), rebirth animation, then the guided tour.
+use super::rebirth::{self, canvas::Canvas, common::{T_DIM, T_END, T_HOLD, T_OUT}, scene::Scene, tex, Assets, Frame, Hit, HitId};
 use super::theme::{self, font, Weight};
 use super::{Intro, LauncherApp, Tab, REBIRTH_DELAY};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, Rect, Sense, Stroke};
-
-/// Time (s) at which the rebirth animation reaches its final title card.
-pub(super) const REBIRTH_END_CARD: f64 = 10.0;
+use std::sync::mpsc::{self, Receiver};
 
 const TOUR: [(&str, &str, &str); 4] = [
     ("cta", "Ton bouton principal", "Il s'adapte à ta situation : installer, mettre à jour ou jouer. Un seul clic suffit."),
@@ -31,61 +30,132 @@ impl LauncherApp {
         let rect = ctx.content_rect();
         match intro {
             Intro::Waiting => {
-                // An invisible layer over everything: no click, drag or key reaches the launcher.
+                self.ensure_rebirth_assets(ctx);
+                // An invisible layer over everything: no click, drag or key reaches the launcher. Once the animation
+                // is ready it shows its first frame (the old launcher, about to freeze).
                 egui::Area::new(egui::Id::unique("intro-lock")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
                     ui.allocate_rect(rect, Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::Progress);
+                    if let Some(assets) = &self.rebirth.assets {
+                        let frame = Frame { t: 0.0, lt: 0.0, interactive: false, hover: None, land: [29.0, 20.0], wordmark: [40.0, 6.0, 110.0, 28.0] };
+                        let mut cv = Canvas::new(ctx, rect);
+                        rebirth::render(&mut cv, assets, &frame);
+                        ui.painter().extend(cv.finish());
+                    }
                 });
                 ctx.memory_mut(|m| m.stop_text_input());
-                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                if self.rebirth.assets.is_some() { ctx.request_repaint(); } else { ctx.request_repaint_after(std::time::Duration::from_millis(50)); }
             }
-            Intro::Rebirth => self.view_rebirth(ctx, rect, now),
+            Intro::Rebirth => {
+                self.ensure_rebirth_assets(ctx);
+                self.view_rebirth(ctx, rect, now);
+            }
             Intro::Tutorial(step) => {
+                self.rebirth = RebirthState::default();
                 self.tab = Tab::Home;
                 self.view_tour(ctx, rect, step);
             }
         }
     }
 
-    fn view_rebirth(&mut self, ctx: &egui::Context, rect: Rect, now: f64) {
-        if self.rebirth_frames.is_empty() { self.load_rebirth_frames(ctx); }
-        let start = *self.rebirth_started.get_or_insert(now);
-        let t = (now - start).max(0.0);
-        egui::Area::new(egui::Id::unique("rebirth-stage")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
-            ui.allocate_rect(rect, Sense::click_and_drag());
-            let painter = ui.painter().clone();
-            painter.rect_filled(rect, 0.0, Color32::from_rgb(5, 7, 12));
-            if !self.rebirth_frames.is_empty() {
-                let frame = [0.0, 0.35, 2.0, 3.35, 4.72, 5.75, 6.42, 8.6].iter().rposition(|time| t >= *time).unwrap_or(0).min(self.rebirth_frames.len() - 1);
-                painter.image(self.rebirth_frames[frame].id(), rect, Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
-            }
-            // The end card never closes by itself: the player chooses between the tour and "Non merci".
-            if t >= REBIRTH_END_CARD {
-                let appear = ((t - REBIRTH_END_CARD) / 0.8).clamp(0.0, 1.0) as f32;
-                let ease = 1.0 - (1.0 - appear).powi(3);
-                let alpha = (ease * 255.0) as u8;
-                let center = rect.center() + vec2(0.0, 120.0 + (1.0 - ease) * 16.0);
-                theme::vertical_band(&painter, Rect::from_min_max(pos2(rect.left(), rect.bottom() - 260.0), rect.max), Color32::TRANSPARENT, Color32::from_black_alpha((ease * 200.0) as u8));
-                painter.text(center + vec2(0.0, -34.0), Align2::CENTER_CENTER, "Bienvenue dans le nouveau launcher", font(30.0, Weight::Black), Color32::from_white_alpha(alpha));
-                painter.text(center + vec2(0.0, 0.0), Align2::CENTER_CENTER, "Plus rapide, plus léger, et tout beau tout neuf.", font(15.0, Weight::Regular), theme::SOFT.gamma_multiply(ease));
-                if appear >= 0.6 {
-                    let tour = Rect::from_center_size(center + vec2(-112.0, 58.0), vec2(250.0, 48.0));
-                    let no = Rect::from_center_size(center + vec2(138.0, 58.0), vec2(140.0, 48.0));
-                    if theme::big_button(ui, tour.shrink2(vec2(0.0, 0.0)), "Faire le tour des nouveautés", false, theme::CtaKind::Go, true).clicked() {
-                        self.intro = Some(Intro::Tutorial(0));
-                    }
-                    let response = ui.interact(no, ui.scope_id().with("rebirth-no"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                    painter.rect(no, CornerRadius::same(18), if response.hovered() { theme::S3 } else { Color32::from_white_alpha(18) }, Stroke::new(1.0, Color32::from_white_alpha(40)), egui::StrokeKind::Inside);
-                    painter.text(no.center(), Align2::CENTER_CENTER, "Non merci", font(16.0, Weight::Semi), Color32::WHITE);
-                    if response.clicked() { self.finish_intro(); }
+    /// Build the animation's textures and scene on a background thread (about 0.2 s in release), upload when done.
+    fn ensure_rebirth_assets(&mut self, ctx: &egui::Context) {
+        if self.rebirth.assets.is_some() { return; }
+        if let Some(receiver) = &self.rebirth.loading {
+            match receiver.try_recv() {
+                Ok((images, scene)) => {
+                    self.rebirth.assets = Some(Assets { tex: tex::upload(ctx, images), scene });
+                    self.rebirth.loading = None;
                 }
-            } else {
-                let skip = Rect::from_min_size(pos2(rect.right() - 160.0, rect.bottom() - 46.0), vec2(140.0, 28.0));
-                let response = ui.interact(skip, ui.scope_id().with("rebirth-skip"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                painter.text(skip.right_center(), Align2::RIGHT_CENTER, "Passer l'animation ›", font(13.0, Weight::Medium), if response.hovered() { Color32::WHITE } else { Color32::from_white_alpha(120) });
-                if response.clicked() { self.rebirth_started = Some(now - REBIRTH_END_CARD); }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => self.rebirth.loading = None,
             }
+            return;
+        }
+        let (sender, receiver) = mpsc::channel();
+        let repaint = ctx.clone();
+        let spawned = std::thread::Builder::new().name("rebirth-assets".into()).spawn(move || {
+            let images = tex::build(include_bytes!("../../design/old-launcher.png"));
+            let scene = Scene::build();
+            let _ = sender.send((images, scene));
+            repaint.request_repaint();
         });
+        if spawned.is_ok() { self.rebirth.loading = Some(receiver); }
+    }
+
+    /// Stage coordinates of the real title-bar mark centre and wordmark rect (where the logo lands).
+    fn rebirth_targets(&self, cv: &Canvas) -> ([f32; 2], [f32; 4]) {
+        let land = self.anchors.get("mark").map(|r| { let (x, y) = cv.to_stage(r.center()); [x, y] }).unwrap_or([29.0, 20.0]);
+        let wordmark = self.anchors.get("wordmark").map(|r| {
+            let (x, y) = cv.to_stage(r.min);
+            [x, y, r.width() / cv.scale(), r.height() / cv.scale()]
+        }).unwrap_or([40.0, 6.0, 110.0, 28.0]);
+        (land, wordmark)
+    }
+
+    fn view_rebirth(&mut self, ctx: &egui::Context, rect: Rect, now: f64) {
+        ctx.memory_mut(|m| m.stop_text_input());
         ctx.request_repaint();
+        let Some(assets) = self.rebirth.assets.take() else {
+            // Still building: keep the launcher locked until the first frame can be drawn.
+            egui::Area::new(egui::Id::unique("intro-lock")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
+                ui.allocate_rect(rect, Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::Progress);
+            });
+            return;
+        };
+        if self.rebirth_started.is_none() {
+            // A new run (first time, or replayed from the dev settings).
+            self.rebirth_started = Some(now);
+            self.rebirth.live_start = now;
+            self.rebirth.exit = None;
+            self.rebirth.hover = None;
+        }
+        let start = self.rebirth_started.unwrap_or(now);
+        let elapsed = (now - start).max(0.0) as f32;
+        let lt = (now - self.rebirth.live_start).max(0.0) as f32;
+        // JS frame(): 'anim' clamps the timeline on the card, 'exit' runs from T_OUT to T_END + .4.
+        let (mut t, choosing) = match self.rebirth.exit {
+            None => (elapsed.min(T_HOLD), true),
+            Some((at, _)) => ((T_OUT + (now - at).max(0.0) as f32).min(T_END + 0.4), false),
+        };
+        let mut lt = lt;
+        if let Some(freeze) = freeze_time() { t = freeze; lt = freeze; }
+
+        let perf = perf_enabled().then(std::time::Instant::now);
+        let mut cv = Canvas::new(ctx, rect);
+        let (land, wordmark) = self.rebirth_targets(&cv);
+        let frame = Frame { t, lt, interactive: choosing, hover: self.rebirth.hover, land, wordmark };
+        let hits = rebirth::render(&mut cv, &assets, &frame);
+        // Hover is used on the next frame, like the JS (hit boxes are rebuilt every frame).
+        let pointer = ctx.input(|i| i.pointer.hover_pos());
+        self.rebirth.hover = pointer.and_then(|p| { let (x, y) = cv.to_stage(p); hit_at(&hits, x, y) });
+        let shapes = cv.finish();
+        if let Some(begin) = perf { self.rebirth.perf.add(begin.elapsed().as_secs_f64() * 1000.0, shapes.len()); }
+
+        let mut clicked = None;
+        egui::Area::new(egui::Id::unique("rebirth-stage")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
+            let response = ui.allocate_rect(rect, Sense::click_and_drag());
+            ui.painter().extend(shapes);
+            let response = if self.rebirth.hover.is_some() { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response };
+            if response.clicked() { clicked = response.interact_pointer_pos(); }
+        });
+        let clicked = clicked.and_then(|p| {
+            let cv = Canvas::new(ctx, rect);
+            let (x, y) = cv.to_stage(p);
+            hit_at(&hits, x, y)
+        });
+        match clicked {
+            Some(HitId::Skip) if choosing => self.rebirth_started = Some(now - T_DIM as f64),
+            Some(choice @ (HitId::Tour | HitId::No)) if choosing => self.rebirth.exit = Some((now, choice)),
+            _ => {}
+        }
+        self.rebirth.assets = Some(assets);
+        // The animation never closes by itself: only the player's choice ends it, after the logo has landed.
+        if let Some((at, choice)) = self.rebirth.exit {
+            if T_OUT + (now - at) as f32 >= T_END + 0.4 {
+                self.rebirth = RebirthState::default();
+                if choice == HitId::Tour { self.intro = Some(Intro::Tutorial(0)); } else { self.finish_intro(); }
+            }
+        }
     }
 
     fn view_tour(&mut self, ctx: &egui::Context, rect: Rect, step: u8) {
@@ -130,20 +200,50 @@ impl LauncherApp {
         });
         ctx.request_repaint_after(std::time::Duration::from_millis(33));
     }
+}
 
-    fn load_rebirth_frames(&mut self, ctx: &egui::Context) {
-        const STORYBOARD: &[u8] = include_bytes!("../../design/anim-final-frames.png");
-        let Ok(sheet) = image::load_from_memory(STORYBOARD) else { return; };
-        let (width, height) = (sheet.width(), sheet.height());
-        let (cell_w, cell_h) = (width / 2, height / 4);
-        if cell_w == 0 || cell_h == 0 { return; }
-        for row in 0..4 {
-            for col in 0..2 {
-                let rgba = image::imageops::crop_imm(&sheet, col * cell_w, row * cell_h, cell_w, cell_h).to_image();
-                let size = [rgba.width() as usize, rgba.height() as usize];
-                let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-                self.rebirth_frames.push(ctx.load_texture(format!("rebirth-{row}-{col}"), color, egui::TextureOptions::LINEAR));
-            }
+/// State of the native rebirth animation (assets are dropped once the intro moves on).
+#[derive(Default)]
+pub(super) struct RebirthState {
+    assets: Option<Assets>,
+    loading: Option<Receiver<(tex::TexImages, Scene)>>,
+    /// Start of the live clock (stars, snow, breathing): not moved by "Passer l'animation".
+    live_start: f64,
+    /// When the player chose, and what (JS phase 'exit').
+    exit: Option<(f64, HitId)>,
+    hover: Option<HitId>,
+    perf: Perf,
+}
+
+/// Frame build timing for ATM_REBIRTH_PERF=1 (render + finish, printed to stderr every 120 frames).
+#[derive(Default)]
+struct Perf { frames: u32, total: f64, max: f64, shapes: usize }
+
+impl Perf {
+    fn add(&mut self, ms: f64, shapes: usize) {
+        self.frames += 1;
+        self.total += ms;
+        self.max = self.max.max(ms);
+        self.shapes = self.shapes.max(shapes);
+        if self.frames >= 120 {
+            eprintln!("rebirth perf: {} frames, avg {:.2} ms, max {:.2} ms, up to {} shapes", self.frames, self.total / self.frames as f64, self.max, self.shapes);
+            *self = Perf::default();
         }
     }
+}
+
+/// JS `hitAt`: the last pushed hit wins.
+fn hit_at(hits: &[Hit], x: f32, y: f32) -> Option<HitId> {
+    hits.iter().rev().find(|h| x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h).map(|h| h.id)
+}
+
+/// Dev only: ATM_REBIRTH_FREEZE=<seconds> renders that fixed timeline time (deterministic screenshots).
+fn freeze_time() -> Option<f32> {
+    static FREEZE: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *FREEZE.get_or_init(|| std::env::var("ATM_REBIRTH_FREEZE").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|t| t.is_finite()))
+}
+
+fn perf_enabled() -> bool {
+    static PERF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PERF.get_or_init(|| std::env::var("ATM_REBIRTH_PERF").is_ok_and(|v| v == "1"))
 }
