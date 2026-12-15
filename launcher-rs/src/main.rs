@@ -24,10 +24,12 @@ mod semver;
 mod settings;
 mod status;
 mod sync;
+mod telemetry;
 mod unzip;
 mod updater;
 
 fn main() {
+    telemetry::mark_process_start();
     if std::env::args_os().any(|arg| arg == "--version") {
         println!("{}", config::VERSION);
         return;
@@ -35,8 +37,18 @@ fn main() {
     if std::env::args_os().any(|arg| arg == "--import-account") {
         std::process::exit(account::import_from_stdin());
     }
-    if let migrate::Startup::Exit(code) = migrate::handle_env_args() {
-        std::process::exit(code);
+    let start = match migrate::handle_env_args() {
+        migrate::Startup::Exit(code) => std::process::exit(code),
+        migrate::Startup::Run(start) => start,
+    };
+    telemetry::init();
+    if let Some(report) = &start.migrated {
+        telemetry::send(telemetry::Event::Migration {
+            target: config::VERSION.into(),
+            outcome: telemetry::Outcome::Success,
+            step: None,
+            reason: (!report.failed.is_empty()).then(|| format!("{} élément(s) d'Electron non supprimé(s)", report.failed.len())),
+        });
     }
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default().with_inner_size([1000.0, 620.0]).with_min_inner_size([860.0, 540.0]).with_decorations(false),

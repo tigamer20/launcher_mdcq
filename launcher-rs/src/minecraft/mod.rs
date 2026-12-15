@@ -16,7 +16,7 @@ pub use launch::{build_args, flatten_args, launch, Account, Game, LaunchOptions,
 #[allow(unused_imports)]
 pub use neoforge::install_neoforge;
 #[allow(unused_imports)]
-pub use version::{library_files, load_version, maven_path, merge_inherited, os_name, read_version_json, resolve_libraries, rules_allow, LibFile};
+pub use version::{library_files, load_version, maven_path, merge_inherited, os_name, os_release, read_version_json, resolve_libraries, rules_allow, LibFile};
 
 use crate::events::{OnStatus, Status, Step};
 use crate::progress::Tracker;

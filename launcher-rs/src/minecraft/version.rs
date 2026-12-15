@@ -20,7 +20,7 @@ pub fn os_name() -> &'static str {
 }
 
 /// Node's os.release(): kernel release on Linux, "10.0.19045" on Windows.
-fn os_release() -> &'static str {
+pub fn os_release() -> &'static str {
     static R: OnceLock<String> = OnceLock::new();
     R.get_or_init(read_os_release)
 }
