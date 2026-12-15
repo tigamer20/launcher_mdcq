@@ -1,23 +1,23 @@
-//! Winter effects drawn over the whole window: snow with cursor physics, pile, aurora, gold flakes.
-use super::{rand_unit, save_setting, LauncherApp};
+//! Winter theme drawn over the whole window: snow with cursor physics, pile, aurora, gold flakes.
+use super::super::{rand_unit, save_setting, LauncherApp};
 use eframe::egui;
 use std::time::Duration;
 
 #[derive(Clone, Copy)]
-pub(super) struct Flake { x: f32, y: f32, vx: f32, vy: f32, radius: f32, phase: f32, gold: bool }
+pub(in crate::app) struct Flake { x: f32, y: f32, vx: f32, vy: f32, radius: f32, phase: f32, gold: bool }
 
 #[derive(Default)]
-pub(super) struct SnowField { flakes: Vec<Flake>, pile: Vec<f32>, rng: u32, last: Option<f64>, size: egui::Vec2 }
+pub(in crate::app) struct SnowField { flakes: Vec<Flake>, pile: Vec<f32>, rng: u32, pub(super) last: Option<f64>, size: egui::Vec2 }
 
 impl LauncherApp {
-    pub(super) fn draw_winter(&mut self, ctx: &egui::Context, painter: &egui::Painter) {
+    /// `speed` < 1 slows everything down (reduced motion); flakes inside `exclude` are not drawn.
+    pub(super) fn draw_winter(&mut self, ctx: &egui::Context, painter: &egui::Painter, speed: f32, exclude: &[egui::Rect]) {
         let winter = self.settings.get("winter").cloned();
-        if winter.as_ref().and_then(|v| v.get("style")).and_then(serde_json::Value::as_str) != Some("winter") { return; }
         let effects = winter.as_ref().and_then(|v| v.get("effects"));
         let enabled = |key: &str| effects.and_then(|v| v.get(key)).and_then(serde_json::Value::as_bool).unwrap_or(true);
         let rect = painter.clip_rect();
         let now = ctx.input(|i| i.time);
-        let dt = self.snow.last.replace(now).map_or(1.0 / 60.0, |last| (now - last).clamp(0.0, 0.05)) as f32;
+        let dt = self.snow.last.replace(now).map_or(1.0 / 60.0, |last| (now - last).clamp(0.0, 0.05)) as f32 * speed;
         let amount = winter.as_ref().and_then(|v| v.get("amount")).and_then(serde_json::Value::as_u64).unwrap_or(1).min(2) as usize;
         let counts = [70, 200, 380];
         let gold = enabled("gold");
@@ -94,7 +94,7 @@ impl LauncherApp {
             let mut updated = self.settings["winter"].clone(); if let Some(map) = updated.as_object_mut() { map.insert("gold".into(), serde_json::json!(total)); }
             save_setting(&mut self.settings, "winter", updated);
         }
-        ctx.request_repaint_after(Duration::from_millis(16));
+        ctx.request_repaint_after(Duration::from_millis(if speed < 1.0 { 50 } else { 16 }));
         let time = now as f32;
         if enabled("aurora") {
             for band in 0..4 { let points = (0..=32).map(|i| { let x = rect.left() + rect.width() * i as f32 / 32.0; let y = rect.top() + 80.0 + band as f32 * 17.0 + (x * 0.008 + time * 0.25 + band as f32).sin() * 24.0; egui::pos2(x,y) }).collect();
@@ -107,6 +107,7 @@ impl LauncherApp {
             painter.add(egui::Shape::convex_polygon(points, egui::Color32::from_rgb(220, 235, 248), egui::Stroke::NONE));
         }
         for flake in &self.snow.flakes {
+            if exclude.iter().any(|r| r.contains(egui::pos2(flake.x, flake.y))) { continue; }
             if flake.gold { let color = egui::Color32::from_rgb(255, 179, 92); painter.circle_filled(egui::pos2(flake.x, flake.y), 4.0 + (time * 4.0).sin().abs(), color); }
             else { painter.circle_filled(egui::pos2(flake.x, flake.y), flake.radius, egui::Color32::from_white_alpha(160)); }
         }

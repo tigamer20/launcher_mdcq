@@ -116,7 +116,8 @@ impl LauncherApp {
     fn snow_layer(&mut self, ui: &egui::Ui, rect: Rect) {
         let painter = ui.painter().with_clip_rect(rect);
         let ctx = ui.ctx().clone();
-        self.draw_winter(&ctx, &painter);
+        let exclude = std::mem::take(&mut self.theme_exclude);
+        self.draw_theme(&ctx, &painter, &exclude);
     }
 
     /// A scrolling page with a centered column (Nouvelles, Photos, Moi).
@@ -148,6 +149,20 @@ impl LauncherApp {
         theme::vertical_band(&painter, Rect::from_min_max(pos2(body.left(), low), pos2(body.right(), mid)), Color32::TRANSPARENT, Color32::from_rgba_premultiplied(7, 7, 9, 153));
         theme::vertical_band(&painter, Rect::from_min_max(pos2(body.left(), mid), body.max), Color32::from_rgba_premultiplied(7, 7, 9, 153), Color32::from_rgba_premultiplied(10, 11, 14, 235));
         theme::horizontal_band(&painter, Rect::from_min_max(body.min, pos2(body.left() + body.width() * 0.45, body.bottom())), Color32::from_black_alpha(140), Color32::TRANSPARENT);
+
+        // hero layout first: the theme layer keeps away from the title and the button
+        let left = body.left() + 40.0;
+        let bottom = body.bottom() - 38.0;
+        let pack = self.state.manifest.clone();
+        let kicker = pack.as_ref().map(|p| match p.subtitle.as_deref().filter(|s| !s.is_empty()) { Some(sub) => format!("{} · {sub}", p.season_name()), None => format!("{} · Hiver", p.season_name()) }).unwrap_or_else(|| "Saison 3 · Hiver".into());
+        let title = pack.as_ref().and_then(|p| p.name.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| "All the Mod".into());
+        let status_y = bottom - 10.0;
+        let title_size = painter.layout_no_wrap(title.clone(), font(54.0, Weight::Black), Color32::WHITE).size();
+        let title_box = Rect::from_min_max(pos2(left - 2.0, status_y - 26.0 - title_size.y - 22.0), pos2(left - 2.0 + title_size.x, status_y - 26.0));
+        let button = Rect::from_min_size(pos2(body.right() - 40.0 - 260.0, bottom - 72.0 - 26.0), vec2(260.0, 72.0));
+        // the whole hero column (kicker, title, status line) and the button with its line
+        let hero = Rect::from_min_max(title_box.min, pos2(title_box.right().max(left + 260.0), body.bottom()));
+        self.theme_exclude = vec![hero.expand(10.0), Rect::from_min_max(button.min, pos2(button.right(), body.bottom())).expand(8.0)];
         self.snow_layer(ui, body);
 
         // credit pill
@@ -157,18 +172,12 @@ impl LauncherApp {
         self.view_banners(ui, body);
 
         // hero (left)
-        let left = body.left() + 40.0;
-        let bottom = body.bottom() - 38.0;
-        let pack = self.state.manifest.clone();
-        let kicker = pack.as_ref().map(|p| match p.subtitle.as_deref().filter(|s| !s.is_empty()) { Some(sub) => format!("{} · {sub}", p.season_name()), None => format!("{} · Hiver", p.season_name()) }).unwrap_or_else(|| "Saison 3 · Hiver".into());
-        let title = pack.as_ref().and_then(|p| p.name.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| "All the Mod".into());
-        let status_y = bottom - 10.0;
         let title_rect = painter.text(pos2(left - 2.0, status_y - 26.0), Align2::LEFT_BOTTOM, &title, font(54.0, Weight::Black), Color32::WHITE);
-        painter.text(pos2(left, title_rect.top() - 4.0), Align2::LEFT_BOTTOM, kicker.to_uppercase(), font(12.0, Weight::Semi), theme::MINT);
+        let accent = super::themes::accent(self.active_theme()).unwrap_or(theme::MINT);
+        painter.text(pos2(left, title_rect.top() - 4.0), Align2::LEFT_BOTTOM, kicker.to_uppercase(), font(12.0, Weight::Semi), accent);
         self.draw_status_line(&painter, pos2(left, status_y));
 
         // call to action (right)
-        let button = Rect::from_min_size(pos2(body.right() - 40.0 - 260.0, bottom - 72.0 - 26.0), vec2(260.0, 72.0));
         self.anchors.insert("cta", button.expand(6.0));
         self.view_cta(ui, button);
     }
@@ -577,34 +586,7 @@ impl LauncherApp {
             });
         });
 
-        section(ui, "Hiver", |ui| {
-            let winter = self.settings.get("winter").cloned().unwrap_or_default();
-            let effect = |key: &str| winter.get("effects").and_then(|v| v.get(key)).and_then(serde_json::Value::as_bool).unwrap_or(true);
-            let mut on = winter.get("style").and_then(serde_json::Value::as_str) == Some("winter");
-            if ui.checkbox(&mut on, "Style hivernal").changed() {
-                let mut updated = winter.clone();
-                if let Some(map) = updated.as_object_mut() { map.insert("style".into(), serde_json::json!(if on { "winter" } else { "classic" })); }
-                save_setting(&mut self.settings, "winter", updated);
-            }
-            ui.add_enabled_ui(on, |ui| {
-                let mut amount = winter.get("amount").and_then(serde_json::Value::as_u64).unwrap_or(1).min(2) as u32;
-                ui.horizontal(|ui| {
-                    ui.label("Quantité de neige");
-                    for (value, label) in [(0, "Légère"), (1, "Normale"), (2, "Tempête")] {
-                        if ui.selectable_label(amount == value, label).clicked() { amount = value; save_winter_setting(&mut self.settings, "amount", serde_json::json!(amount)); }
-                    }
-                });
-                egui::Grid::new("winter-effects").num_columns(2).spacing(vec2(24.0, 6.0)).show(ui, |ui| {
-                    for (i, (key, label)) in [("snow", "Neige"), ("physics", "Rebondir contre le curseur"), ("pile", "Accumulation au sol"), ("wind", "Vent du curseur"), ("aurora", "Aurore boréale"), ("frost", "Givre autour du curseur"), ("gold", "Flocons dorés")].into_iter().enumerate() {
-                        let mut value = effect(key);
-                        if ui.checkbox(&mut value, label).changed() { save_winter_setting(&mut self.settings, key, serde_json::Value::Bool(value)); }
-                        if i % 2 == 1 { ui.end_row(); }
-                    }
-                });
-                let gold = winter.get("gold").and_then(serde_json::Value::as_u64).unwrap_or(0);
-                ui.label(egui::RichText::new(format!("Flocons dorés attrapés : {gold}")).color(theme::AMBER));
-            });
-        });
+        self.view_theme_settings(ui);
 
         section(ui, "Launcher", |ui| {
             ui.label(egui::RichText::new(format!("Version {}", config::VERSION)).color(theme::MUTED));
@@ -653,6 +635,67 @@ impl LauncherApp {
                 if let Some(error) = &self.state.last_error { ui.label(egui::RichText::new(error).color(theme::RED)); }
             });
         }
+    }
+}
+
+impl LauncherApp {
+    /// « Thème spécial »: the themes the admin turned on, the density, and the winter effects when winter shows.
+    fn view_theme_settings(&mut self, ui: &mut egui::Ui) {
+        use crate::themes::{self, Choice};
+        let enabled = self.state.manifest.as_ref().map(|p| p.themes).unwrap_or_default();
+        let available = enabled.list();
+        let active = self.active_theme();
+        section(ui, "Thème spécial", |ui| {
+            if available.is_empty() {
+                ui.label(egui::RichText::new("Aucun thème spécial en ce moment").color(theme::MUTED));
+                return;
+            }
+            // A pick the admin turned off counts as Automatique (crate::themes::select).
+            let choice = match themes::choice(&self.settings) { Choice::Pick(t) if !enabled.is_on(t) => Choice::Auto, other => other };
+            let mut picked = None;
+            ui.horizontal_wrapped(|ui| {
+                let options = std::iter::once((Choice::Auto, "Automatique")).chain(available.iter().map(|t| (Choice::Pick(*t), t.label()))).chain(std::iter::once((Choice::Off, "Aucun")));
+                for (option, label) in options {
+                    if ui.selectable_label(choice == option, label).clicked() && choice != option { picked = Some(option); }
+                }
+            });
+            if let Some(option) = picked { self.save_special_theme(option); }
+            let active = if picked.is_some() { self.active_theme() } else { active };
+            if picked.unwrap_or(choice) == Choice::Auto {
+                let text = match active { Some(t) => format!("En ce moment : {}", t.label()), None => "Aucun thème en ce moment".into() };
+                ui.label(egui::RichText::new(text).color(theme::MUTED));
+            }
+            let Some(active) = active else { return };
+            let winter = self.settings.get("winter").cloned().unwrap_or_default();
+            ui.add_space(4.0);
+            let mut amount = winter.get("amount").and_then(serde_json::Value::as_u64).unwrap_or(1).min(2) as u32;
+            ui.horizontal(|ui| {
+                ui.label(if active == themes::Theme::Winter { "Quantité de neige" } else { "Quantité d'effets" });
+                for (value, label) in [(0, "Légère"), (1, "Normale"), (2, "Tempête")] {
+                    if ui.selectable_label(amount == value, label).clicked() { amount = value; save_winter_setting(&mut self.settings, "amount", serde_json::json!(amount)); }
+                }
+            });
+            if active != themes::Theme::Winter { return; }
+            let effect = |key: &str| winter.get("effects").and_then(|v| v.get(key)).and_then(serde_json::Value::as_bool).unwrap_or(true);
+            egui::Grid::new("winter-effects").num_columns(2).spacing(vec2(24.0, 6.0)).show(ui, |ui| {
+                for (i, (key, label)) in [("snow", "Neige"), ("physics", "Rebondir contre le curseur"), ("pile", "Accumulation au sol"), ("wind", "Vent du curseur"), ("aurora", "Aurore boréale"), ("frost", "Givre autour du curseur"), ("gold", "Flocons dorés")].into_iter().enumerate() {
+                    let mut value = effect(key);
+                    if ui.checkbox(&mut value, label).changed() { save_winter_setting(&mut self.settings, key, serde_json::Value::Bool(value)); }
+                    if i % 2 == 1 { ui.end_row(); }
+                }
+            });
+            let gold = winter.get("gold").and_then(serde_json::Value::as_u64).unwrap_or(0);
+            ui.label(egui::RichText::new(format!("Flocons dorés attrapés : {gold}")).color(theme::AMBER));
+        });
+    }
+
+    /// Saves `specialTheme`, and keeps the old `winter.style` in step for launchers that only know it.
+    fn save_special_theme(&mut self, choice: crate::themes::Choice) {
+        save_setting(&mut self.settings, "specialTheme", serde_json::json!(choice.key()));
+        let style = if choice == crate::themes::Choice::Off { "base" } else { "winter" };
+        let mut winter = self.settings.get("winter").cloned().unwrap_or_else(|| crate::settings::defaults()["winter"].clone());
+        if let Some(map) = winter.as_object_mut() { map.insert("style".into(), serde_json::json!(style)); }
+        save_setting(&mut self.settings, "winter", winter);
     }
 }
 
