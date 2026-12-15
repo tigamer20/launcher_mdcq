@@ -581,6 +581,7 @@ $('btn-play-offline').onclick = () => {
   play({ noServer: true });
 };
 $('btn-dev-close').onclick = () => $('dev').close();
+$('btn-return-rust').onclick = () => window.launcher.returnToRust();
 
 $('btn-beta-check').onclick = async () => {
   const key = $('beta-key').value.trim();

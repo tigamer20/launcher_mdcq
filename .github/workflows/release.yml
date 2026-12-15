@@ -4,6 +4,7 @@
 #   ATM-Setup.exe, ATM-Launcher.AppImage (+ .sha256)          the same two binaries under the download-page names:
 #                                                            the Rust exe is its own installer, and an ELF binary
 #                                                            runs fine under the .AppImage name (it is not an AppImage)
+#   ATM-Electron-Setup.exe, ATM-Electron.AppImage (+ .sha256)  developer fallback used by the Rust -> Electron bridge
 #   app-update.json + files named by their SHA-256           file update for installed Electron launchers: it
 #                                                            brings src/main/bridge.js, which switches them to Rust
 # Installed launchers find it at startup, download it and update themselves.
@@ -188,6 +189,23 @@ jobs:
           name: rust-windows
           path: dist-rs/*
 
+      # Keep a named Electron installer in the same release so developers can switch back from Rust.
+      - if: steps.check.outputs.build == 'true'
+        name: Build Electron fallback installer
+        run: |
+          npm ci
+          npx electron-builder --win --publish never --config.nsis.artifactName='ATM-Electron-Setup.${ext}'
+          mkdir -p dist-electron
+          cp dist/ATM-Electron-Setup.exe dist-electron/
+          cd dist-electron
+          sha256sum ATM-Electron-Setup.exe > ATM-Electron-Setup.exe.sha256
+
+      - if: steps.check.outputs.build == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: electron-fallback-windows
+          path: dist-electron/*
+
   rust-linux:
     needs: version
     # The oldest supported runner (glibc 2.35): players on an older glibc can't run the binary, which bridge.js's
@@ -270,6 +288,23 @@ jobs:
           name: rust-linux
           path: dist-rs/*
 
+      # The reverse bridge also works on Linux; preserve the Electron AppImage beside the Rust binary.
+      - if: steps.check.outputs.build == 'true'
+        name: Build Electron fallback AppImage
+        run: |
+          npm ci
+          npx electron-builder --linux AppImage --publish never --config.linux.artifactName='ATM-Electron.${ext}'
+          mkdir -p dist-electron
+          cp dist/ATM-Electron.AppImage dist-electron/
+          cd dist-electron
+          sha256sum ATM-Electron.AppImage > ATM-Electron.AppImage.sha256
+
+      - if: steps.check.outputs.build == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: electron-fallback-linux
+          path: dist-electron/*
+
   publish:
     needs: [version, electron-update, rust-windows, rust-linux]
     runs-on: ubuntu-latest
@@ -298,7 +333,14 @@ jobs:
           for f in atm-launcher-linux ATM-Launcher.AppImage; do
             if [ -f "out/rust-linux/$f" ]; then RUST+=("out/rust-linux/$f" "out/rust-linux/$f.sha256"); fi
           done
-          gh release create "$TAG" out/electron-update/* "${RUST[@]}" \
+          FALLBACK=()
+          for f in ATM-Electron-Setup.exe; do
+            if [ -f "out/electron-fallback-windows/$f" ]; then FALLBACK+=("out/electron-fallback-windows/$f" "out/electron-fallback-windows/$f.sha256"); fi
+          done
+          for f in ATM-Electron.AppImage; do
+            if [ -f "out/electron-fallback-linux/$f" ]; then FALLBACK+=("out/electron-fallback-linux/$f" "out/electron-fallback-linux/$f.sha256"); fi
+          done
+          gh release create "$TAG" out/electron-update/* "${RUST[@]}" "${FALLBACK[@]}" \
             --target "$GITHUB_SHA" \
             --title "$TITLE" \
             --notes-file out/notes/release-notes.md \

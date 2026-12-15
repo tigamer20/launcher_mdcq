@@ -39,6 +39,8 @@ pub struct LauncherApp {
     discord: crate::discord::Discord,
     in_game: bool,
     intro: Option<Intro>,
+    rebirth_started: Option<f64>,
+    rebirth_frames: Vec<egui::TextureHandle>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -63,7 +65,7 @@ impl LauncherApp {
         }
         let intro = if settings.get("rebirthPending").and_then(serde_json::Value::as_bool).unwrap_or(false) { Some(Intro::Rebirth) }
             else if !settings.get("tutorialDone").and_then(serde_json::Value::as_bool).unwrap_or(false) { Some(Intro::Tutorial(0)) } else { None };
-        Self { state: State::default(), events, sender, tab: Tab::Home, settings, photo: None, beta_key, discord, in_game: false, intro }
+        Self { state: State::default(), events, sender, tab: Tab::Home, settings, photo: None, beta_key, discord, in_game: false, intro, rebirth_started: None, rebirth_frames: Vec::new() }
     }
 
     fn play(&mut self) {
@@ -134,7 +136,32 @@ impl eframe::App for LauncherApp {
             players: if self.in_game { players } else { None },
             ..Default::default()
         });
+        if self.tab == Tab::Home {
+            if let Some(pack) = &self.state.manifest {
+                let files = pack.gallery_files();
+                if !files.is_empty() {
+                    let index = ((ctx.input(|i| i.time) / 8.0) as usize) % files.len();
+                    let file = &files[index];
+                    if self.photo.as_ref().is_none_or(|(name, _)| name != file) {
+                        if let Some(bytes) = crate::api::gallery_image(&config::get().server_url, file) {
+                            if let Ok(decoded) = image::load_from_memory(&bytes) {
+                                let rgba = decoded.to_rgba8(); let size = [rgba.width() as usize, rgba.height() as usize];
+                                let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                                self.photo = Some((file.clone(), ctx.load_texture(file, color, egui::TextureOptions::LINEAR)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         egui::Frame::new().fill(egui::Color32::from_rgb(11, 12, 15)).show(ui, |ui| {
+            let background = ui.available_rect_before_wrap();
+            if self.tab == Tab::Home {
+                if let Some((_, texture)) = &self.photo {
+                    ui.painter().image(texture.id(), background, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+                    for line in 0..16 { let y = background.bottom() - 230.0 + line as f32 * 15.0; let alpha = (line as u8).saturating_mul(14); ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(background.left(), y), egui::pos2(background.right(), y + 16.0)), 0.0, egui::Color32::from_black_alpha(alpha)); }
+                }
+            }
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(format!("ATM Launcher {}", config::VERSION)).color(egui::Color32::GRAY));
                 let drag_width = (ui.available_width() - 120.0).max(0.0);
@@ -160,20 +187,6 @@ impl eframe::App for LauncherApp {
                         ui.label(egui::RichText::new(pack.season_name()).size(19.0));
                         if let Some(live) = pack.active_live() { ui.label(format!("En direct · {}", live.message)); }
                         if let Some(maintenance) = pack.active_maintenance() { ui.label(format!("Maintenance · {}", maintenance.message)); }
-                        let files = pack.gallery_files();
-                        let index = if files.is_empty() { 0 } else { ((ctx.input(|i| i.time) / 8.0) as usize) % files.len() };
-                        if let Some(file) = files.get(index) {
-                            if self.photo.as_ref().is_none_or(|(name, _)| name != file) {
-                                if let Some(bytes) = crate::api::gallery_image(&config::get().server_url, file) {
-                                    if let Ok(decoded) = image::load_from_memory(&bytes) {
-                                        let rgba = decoded.to_rgba8(); let size = [rgba.width() as usize, rgba.height() as usize];
-                                        let image = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-                                        self.photo = Some((file.clone(), ui.ctx().load_texture(file, image, egui::TextureOptions::LINEAR)));
-                                    }
-                                }
-                            }
-                        }
-                        if let Some((_, texture)) = &self.photo { ui.add(egui::Image::new(texture).max_size(egui::vec2(760.0, 330.0))); }
                     }
                     None => { ui.label("Connexion au serveur…"); }
                 },
@@ -222,6 +235,12 @@ impl eframe::App for LauncherApp {
                     if ui.checkbox(&mut hide, "Masquer le launcher au démarrage du jeu").changed() { save_setting(&mut self.settings, "hideOnLaunch", serde_json::json!(hide)); }
                     let mut discord = self.settings.get("discordStatus").and_then(serde_json::Value::as_bool).unwrap_or(true);
                     if ui.checkbox(&mut discord, "Statut Discord").changed() { save_setting(&mut self.settings, "discordStatus", serde_json::json!(discord)); self.discord.set_enabled(discord); }
+                    let mut snow = self.settings.get("winter").and_then(|v| v.get("effects")).and_then(|v| v.get("snow")).and_then(serde_json::Value::as_bool).unwrap_or(true);
+                    if ui.checkbox(&mut snow, "Effet de neige").changed() {
+                        let mut winter = self.settings.get("winter").cloned().unwrap_or_else(|| crate::settings::defaults()["winter"].clone());
+                        if let Some(effects) = winter.get_mut("effects").and_then(serde_json::Value::as_object_mut) { effects.insert("snow".into(), serde_json::Value::Bool(snow)); }
+                        save_setting(&mut self.settings, "winter", winter);
+                    }
                     if ui.button("Revoir le tutoriel").clicked() { self.intro = Some(Intro::Tutorial(0)); }
                     ui.horizontal(|ui| {
                         ui.label("Clé bêta");
@@ -232,13 +251,13 @@ impl eframe::App for LauncherApp {
                         }
                     });
                     if let Some(message) = &self.state.beta_message { ui.label(message); }
-                    if ui.button("Quitter le programme bêta").clicked() { let _ = crate::updater::leave_beta(); }
+                    if ui.button("Quitter le programme bêta").clicked() && crate::updater::leave_beta().is_ok() && crate::updater::relaunch_self().is_ok() { std::process::exit(0); }
                     if ui.button("Ouvrir le dossier de la saison").clicked() {
                         if let Some(pack) = &self.state.manifest { open_folder(&crate::paths::instance_dir(pack.season.as_deref())); }
                     }
                     if self.settings.get("devTab").and_then(serde_json::Value::as_bool).unwrap_or(false) {
                         ui.separator(); ui.heading("Développeur");
-                        if ui.button("Rejouer l’animation de renaissance").clicked() { self.intro = Some(Intro::Rebirth); }
+                        if ui.button("Rejouer l’animation de renaissance").clicked() { self.intro = Some(Intro::Rebirth); self.rebirth_started = None; }
                         if ui.button("Rejouer le tutoriel").clicked() { self.intro = Some(Intro::Tutorial(0)); }
                         if ui.button("Vérifier les mises à jour").clicked() {
                             let tx = self.sender.clone();
@@ -248,6 +267,7 @@ impl eframe::App for LauncherApp {
                             if let Some(pack) = &self.state.manifest { let _ = crate::modpack::delete_modpack(&crate::paths::instance_dir(pack.season.as_deref()), true); }
                         }
                         if ui.button("Quitter le launcher Rust").clicked() { ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close); }
+                        if ui.add_enabled(!self.state.busy, egui::Button::new("Revenir à Electron")).clicked() { self.state.busy = true; return_to_electron(self.sender.clone()); }
                     }
                     if let Some(account) = crate::account::load() { ui.label(format!("Connecté comme {}", account.name)); if ui.button("Se déconnecter").clicked() { crate::account::logout(); } }
                     if let Some(error) = &self.state.last_error { ui.label(egui::RichText::new(error).color(egui::Color32::LIGHT_RED)); }
@@ -300,10 +320,33 @@ impl eframe::App for LauncherApp {
                 painter.circle_filled(egui::pos2(x, y), 1.0 + (seed * 7.3).sin().abs() * 2.0, egui::Color32::from_white_alpha(125));
             }
         }
-        if let Some(intro) = self.intro {
+        if matches!(self.intro, Some(Intro::Rebirth)) {
+            if self.rebirth_frames.is_empty() { self.load_rebirth_frames(&ctx); }
+            let elapsed = *self.rebirth_started.get_or_insert_with(|| ctx.input(|i| i.time));
+            let t = (ctx.input(|i| i.time) - elapsed).max(0.0);
+            if !self.rebirth_frames.is_empty() {
+                let frame = [0.0, 0.35, 2.0, 3.35, 4.72, 5.75, 6.42, 8.6].iter().rposition(|time| t >= *time).unwrap_or(0).min(self.rebirth_frames.len() - 1);
+                let rect = ctx.content_rect();
+                egui::Area::new(egui::Id::unique("rebirth-stage")).order(egui::Order::Foreground).fixed_pos(rect.min).show(&ctx, |ui| {
+                    ui.set_min_size(rect.size());
+                    let image_rect = egui::Rect::from_min_size(ui.min_rect().min, rect.size());
+                    ui.painter().image(self.rebirth_frames[frame].id(), image_rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(egui::pos2(image_rect.left(), image_rect.bottom() - 78.0), egui::vec2(rect.width(), 70.0))), |ui| {
+                        ui.vertical_centered(|ui| {
+                            if t >= 10.0 { ui.label(egui::RichText::new("Bienvenue dans le nouveau launcher").size(24.0).strong().color(egui::Color32::WHITE)); }
+                            ui.horizontal(|ui| {
+                                if ui.button("Passer").clicked() { self.intro = Some(Intro::Tutorial(0)); }
+                                if ui.add_enabled(t >= 10.0, egui::Button::new("Faire le tour")).clicked() { self.intro = Some(Intro::Tutorial(0)); }
+                            });
+                        });
+                    });
+                });
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
+        } else if let Some(intro) = self.intro {
             egui::Window::new("ATM · Bienvenue").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(&ctx, |ui| {
                 match intro {
-                    Intro::Rebirth => { ui.heading("La renaissance d’All the Mod"); ui.label("Un nouveau launcher, une nouvelle aventure. Ton compte et tes mondes restent avec toi."); }
+                    Intro::Rebirth => {}
                     Intro::Tutorial(step) => { let (title, body) = match step { 0 => ("Jouer", "Installe le modpack puis lance la partie depuis Accueil."), 1 => ("Nouvelles", "Suis les annonces et activités du serveur."), 2 => ("Photos", "Retrouve les images de la communauté."), _ => ("Moi", "Gère ton compte et les paramètres du launcher.") }; ui.heading(title); ui.label(body); }
                 }
                 ui.horizontal(|ui| {
@@ -322,6 +365,22 @@ impl eframe::App for LauncherApp {
 }
 
 impl LauncherApp {
+    fn load_rebirth_frames(&mut self, ctx: &egui::Context) {
+        const STORYBOARD: &[u8] = include_bytes!("../design/anim-final-frames.png");
+        let Ok(sheet) = image::load_from_memory(STORYBOARD) else { return; };
+        let (width, height) = (sheet.width(), sheet.height());
+        let (cell_w, cell_h) = (width / 2, height / 4);
+        if cell_w == 0 || cell_h == 0 { return; }
+        for row in 0..4 {
+            for col in 0..2 {
+                let rgba = image::imageops::crop_imm(&sheet, col * cell_w, row * cell_h, cell_w, cell_h).to_image();
+                let size = [rgba.width() as usize, rgba.height() as usize];
+                let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                self.rebirth_frames.push(ctx.load_texture(format!("rebirth-{row}-{col}"), color, egui::TextureOptions::LINEAR));
+            }
+        }
+    }
+
     fn finish_intro(&mut self) {
         self.intro = None;
         let mut changes = serde_json::Map::new();
@@ -419,6 +478,85 @@ fn install_update(release: crate::updater::Release, tx: Sender<Event>) {
             Err(error) => { let _ = tx.send(Event::JobFinished(Err(error.to_string()))); }
         }
     });
+}
+
+fn return_to_electron(tx: Sender<Event>) {
+    thread::spawn(move || {
+        let result = (|| -> Result<(), String> {
+            let repo = &config::get().update_repo;
+            let url = format!("{}/repos/{repo}/releases?per_page=30", config::github_api());
+            let releases: Vec<crate::updater::Release> = crate::http::get_json(&url).map_err(|e| e.to_string())?;
+            let (binary_name, checksum_name) = if cfg!(windows) { ("ATM-Electron-Setup.exe", "ATM-Electron-Setup.exe.sha256") }
+                else if cfg!(target_os = "linux") { ("ATM-Electron.AppImage", "ATM-Electron.AppImage.sha256") }
+                else { return Err("Le retour à Electron est uniquement pris en charge sous Windows et Linux.".into()); };
+            let (binary, checksum) = find_electron_assets(&releases, binary_name, checksum_name).ok_or("Aucun installateur Electron signé par SHA-256 n'est disponible dans les releases.")?;
+            let dir = crate::paths::user_data().join("rust-migration");
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let target = dir.join(binary_name);
+            let progress = |p: crate::progress::Progress| { let _ = tx.send(Event::Progress(crate::events::Status::download(crate::events::Step::Done, "Téléchargement d’Electron…", &p))); };
+            crate::updater::download_verified(&binary, &checksum, &target, &progress).map_err(|e| e.to_string())?;
+            let mut change = serde_json::Map::new(); change.insert("stayOnElectron".into(), serde_json::Value::Bool(true));
+            crate::settings::save(&change).map_err(|e| e.to_string())?;
+            #[cfg(windows)]
+            {
+                let mut command = std::process::Command::new(&target);
+                command.args(["/S", "--force-run"]);
+                crate::minecraft::hide_console(&mut command);
+                command.spawn().map_err(|e| e.to_string())?;
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let running = crate::updater::current_target().map_err(|e| e.to_string())?;
+                let name = running.file_name().ok_or("Nom du launcher introuvable.")?.to_string_lossy();
+                let backup = running.with_file_name(format!("{name}.rust-old"));
+                let replacement = running.with_file_name(format!("{name}.electron-new"));
+                std::fs::copy(&target, &replacement).map_err(|e| e.to_string())?;
+                std::fs::copy(&running, &backup).map_err(|e| e.to_string())?;
+                crate::updater::swap_unix(&running, &replacement).map_err(|e| e.to_string())?;
+                let mut command = std::process::Command::new(&running);
+                command.env("APPIMAGE", &running);
+                crate::minecraft::hide_console(&mut command);
+                if let Err(error) = command.spawn() {
+                    let restore = running.with_file_name(format!("{name}.rust-restore"));
+                    if std::fs::copy(&backup, &restore).is_ok() { let _ = crate::updater::swap_unix(&running, &restore); }
+                    return Err(error.to_string());
+                }
+            }
+            std::process::exit(0);
+        })();
+        if let Err(error) = result { let _ = tx.send(Event::JobFinished(Err(error))); }
+    });
+}
+
+fn find_electron_assets(releases: &[crate::updater::Release], binary_name: &str, checksum_name: &str) -> Option<(crate::updater::Asset, crate::updater::Asset)> {
+    releases.iter().filter(|release| !release.draft).find_map(|release| {
+        let binary = release.assets.iter().find(|asset| asset.name == binary_name)?.clone();
+        let checksum = release.assets.iter().find(|asset| asset.name == checksum_name)?.clone();
+        Some((binary, checksum))
+    })
+}
+
+#[cfg(test)]
+mod reverse_bridge_tests {
+    use super::*;
+
+    #[test]
+    fn requires_the_matching_checksum_and_skips_drafts() {
+        let release = |draft, assets: &[&str]| crate::updater::Release {
+            draft,
+            assets: assets.iter().map(|name| crate::updater::Asset { name: (*name).into(), ..Default::default() }).collect(),
+            ..Default::default()
+        };
+        let releases = [
+            release(false, &["ATM-Electron-Setup.exe"]),
+            release(true, &["ATM-Electron-Setup.exe", "ATM-Electron-Setup.exe.sha256"]),
+            release(false, &["ATM-Electron-Setup.exe", "ATM-Electron-Setup.exe.sha256"]),
+        ];
+        let (binary, checksum) = find_electron_assets(&releases, "ATM-Electron-Setup.exe", "ATM-Electron-Setup.exe.sha256").expect("complete release assets");
+        assert_eq!(binary.name, "ATM-Electron-Setup.exe");
+        assert_eq!(checksum.name, "ATM-Electron-Setup.exe.sha256");
+        assert!(find_electron_assets(&releases[..1], "ATM-Electron-Setup.exe", "ATM-Electron-Setup.exe.sha256").is_none());
+    }
 }
 
 fn polling_loop(tx: Sender<Event>) {

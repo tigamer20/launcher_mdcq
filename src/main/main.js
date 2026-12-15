@@ -323,6 +323,12 @@ ipcMain.handle('save-settings', (_event, settings) => {
   }
 });
 
+ipcMain.handle('return-to-rust', () => {
+  saveSettings({ stayOnElectron: false });
+  app.relaunch();
+  app.exit(0);
+});
+
 // Settings > "Supprimer le modpack installé": empties this season's game folder, so the button becomes INSTALLER.
 // keepPersonal keeps the player's worlds, screenshots, settings and maps. Java, Minecraft and NeoForge (shared by
 // every season) stay, so installing again is quicker.
@@ -544,7 +550,7 @@ app.whenReady().then(async () => {
   if (await startupUpdate()) return;
   // From 2.0.0 the launcher is a Rust program: this Electron copy replaces itself with it (bridge.js).
   // On any failure it carries on as before and tries again at a later start.
-  const migrated = await bridge
+  const migrated = loadSettings().stayOnElectron ? false : await bridge
     .maybeMigrate({ version: VERSION, repo: config.updateRepo, loadSettings, saveSettings, createWindow: createUpdateWindow })
     .catch((err) => {
       console.warn(`Passage au nouveau launcher impossible: ${err.message}`);
