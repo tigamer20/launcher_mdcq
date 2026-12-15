@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('launcher', {
   serverStatus: () => ipcRenderer.invoke('server-status'),
   galleryImage: (file) => ipcRenderer.invoke('gallery-image', file),
   galleryClean: (keep) => ipcRenderer.invoke('gallery-clean', keep),
+  themeImage: (imagePath) => ipcRenderer.invoke('theme-image', imagePath), // 'theme-assets/<sha256>.<ext>' -> data: URL or null
   submitPhoto: (photo) => ipcRenderer.invoke('gallery-submit', photo),
   betaCheckKey: (key) => ipcRenderer.invoke('beta-check-key', key),
   betaSet: (beta) => ipcRenderer.invoke('beta-set', beta),
