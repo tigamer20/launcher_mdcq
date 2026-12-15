@@ -637,8 +637,8 @@ impl LauncherApp {
             section(ui, "Développeur", |ui| {
                 ui.label(egui::RichText::new("Ctrl+Maj+D cache cette section.").color(theme::MUTED));
                 ui.horizontal_wrapped(|ui| {
-                    if ui.add(theme::secondary("Rejouer l'animation")).clicked() { self.tab = Tab::Home; self.intro = Some(super::Intro::Rebirth); self.rebirth_started = None; }
-                    if ui.add(theme::secondary("Rejouer l'arrivée complète")).clicked() { self.tab = Tab::Home; self.intro = Some(super::Intro::Waiting); self.rebirth_started = None; self.loaded_at = Some(ui.ctx().input(|i| i.time)); }
+                    if ui.add(theme::secondary("Rejouer l'animation")).clicked() { self.replay_rebirth(false, ui.ctx().input(|i| i.time)); }
+                    if ui.add(theme::secondary("Rejouer l'arrivée complète")).clicked() { self.replay_rebirth(true, ui.ctx().input(|i| i.time)); }
                     if ui.add(theme::secondary("Rejouer le tutoriel")).clicked() { self.tab = Tab::Home; self.intro = Some(super::Intro::Tutorial(0)); }
                     if ui.add_enabled(!self.state.busy && self.installed.is_some(), theme::secondary("Jouer sans serveur")).clicked() { self.tab = Tab::Home; self.play(true); }
                 });

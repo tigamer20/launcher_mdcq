@@ -13,6 +13,12 @@ mod render;
 #[allow(unused_imports)]
 pub use render::render;
 
+/// Rasterise the animation's texts at their final sizes (call once the assets are ready, while the screen is static).
+pub fn prewarm_text(cv: &canvas::Canvas, _assets: &Assets) {
+    card::prewarm(cv);
+    cv.prewarm_text(render::SKIP_LABEL, render::SKIP_SIZE, canvas::FontWeight::Semi);
+}
+
 pub struct Assets { pub tex: tex::Textures, pub scene: scene::Scene }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -22,7 +22,7 @@
 use super::common::{Rgba, CX, CY, H, TAU, W};
 use eframe::egui::{
     self,
-    epaint::{Mesh, TextShape, Vertex, WHITE_UV},
+    epaint::{Mesh, Vertex, WHITE_UV},
     pos2, vec2, Color32, FontFamily, FontId, Pos2, Rect, Shape, TextureId, Vec2,
 };
 
@@ -212,6 +212,8 @@ struct Sub { start: usize, closed: bool }
 
 pub struct Canvas {
     ctx: egui::Context,
+    /// The egui rect the stage is fitted on.
+    screen: Rect,
     /// Stage -> screen: `screen = (ox, oy) + s * stage`.
     s: f32,
     ox: f32,
@@ -229,6 +231,8 @@ pub struct Canvas {
     blend: Blend,
     lw: f32,
     clip: Option<Rect>,
+    /// Font atlas size the text UVs were normalised with (see `finish`).
+    font_res: Option<[usize; 2]>,
     // path
     pts: Vec<Pos2>,
     subs: Vec<Sub>,
@@ -256,6 +260,7 @@ impl Canvas {
         let ppp = ctx.pixels_per_point().max(0.1);
         let mut cv = Canvas {
             ctx: ctx.clone(),
+            screen,
             s,
             ox: c.x - s * CX,
             oy: c.y - s * CY,
@@ -270,6 +275,7 @@ impl Canvas {
             blend: Blend::Over,
             lw: 1.0,
             clip: None,
+            font_res: None,
             pts: Vec::with_capacity(256),
             subs: Vec::with_capacity(16),
             open: false,
@@ -293,6 +299,12 @@ impl Canvas {
     /// Map a stage point (no transform) to screen, and back. Used for hit testing and anchors.
     pub fn to_screen(&self, x: f32, y: f32) -> egui::Pos2 { pos2(self.ox + self.s * x, self.oy + self.s * y) }
     pub fn to_stage(&self, p: egui::Pos2) -> (f32, f32) { ((p.x - self.ox) / self.s, (p.y - self.oy) / self.s) }
+    /// The part of the stage visible on screen ("cover" fit crops it), as (x0, y0, x1, y1) in stage coordinates.
+    pub fn visible_stage(&self) -> (f32, f32, f32, f32) {
+        let (x0, y0) = self.to_stage(self.screen.min);
+        let (x1, y1) = self.to_stage(self.screen.max);
+        (x0, y0, x1, y1)
+    }
 
     /// JS globals SHX/SHY (screen shake, in stage units) and CZ (camera zoom about CX,CY). Applied by `t()`.
     pub fn set_shake(&mut self, x: f32, y: f32) { self.shx = x; self.shy = y; }
@@ -526,6 +538,10 @@ impl Canvas {
         self.sc_c = all;
     }
     /// Stroke every subpath of the current path with the current line width (round caps and joins).
+    /// Canvas2D strokes a whole path as ONE coverage mask; egui can only blend each triangle. So open subpaths that
+    /// share an endpoint with exactly one other are chained into one polyline (a real join, no double cap), and an
+    /// endpoint shared by 3+ subpaths gets no cap at all (the segments meeting there already cover it). Otherwise
+    /// every crack-network junction would get one additive round cap per edge.
     pub fn stroke(&mut self, paint: &Paint) {
         if self.alpha <= 0.0 {
             return;
@@ -536,6 +552,7 @@ impl Canvas {
             return;
         }
         let mut poly = std::mem::take(&mut self.sc_c);
+        let mut opens: Vec<Vec<Pos2>> = Vec::new();
         for i in 0..self.subs.len() {
             let (s, e) = self.sub_range(i);
             poly.clear();
@@ -545,9 +562,20 @@ impl Canvas {
             if closed && poly.len() > 2 && poly[0].distance(poly[poly.len() - 1]) < 1e-4 {
                 poly.pop();
             }
-            self.stroke_poly(&poly, closed && poly.len() > 2, w, &sp);
+            if closed && poly.len() > 2 {
+                self.stroke_poly(&poly, true, w, &sp, true, true);
+            } else if poly.len() >= 2 {
+                opens.push(poly.clone());
+            }
         }
         self.sc_c = poly;
+        if opens.len() == 1 {
+            self.stroke_poly(&opens[0], false, w, &sp, true, true);
+        } else if !opens.is_empty() {
+            for (pts, closed, cap0, cap1) in chain_open(opens) {
+                self.stroke_poly(&pts, closed, w, &sp, cap0, cap1);
+            }
+        }
     }
     /// JS fillRect (does not touch the current path).
     pub fn fill_rect(&mut self, x: f32, y: f32, w: f32, h: f32, paint: &Paint) {
@@ -794,17 +822,42 @@ impl Canvas {
         if self.alpha <= 0.0 || text.is_empty() {
             return;
         }
-        let px = quant_size(size * mat_scale(&self.m));
-        if px < 1.0 {
+        // Lay out at the UNANIMATED size (stage scale only) and transform the glyph quads by the current matrix:
+        // scale animations then reuse the same rasterised glyphs instead of filling the font atlas with a new size
+        // every frame (each atlas growth re-uploads the whole atlas). Rotation, skew and the clip rect apply too.
+        let px = quant_size(size * self.s);
+        if px < 1.0 || mat_scale(&self.m) * size < 0.5 {
             return;
         }
         let galley = self.layout(text, px, weight);
-        let sz = galley.size();
-        let p = mat_apply(&self.m, x, y);
-        let left = match align { Align::Left => p.x, Align::Center => p.x - sz.x / 2.0 };
+        let res = self.ctx.fonts(|f| f.font_image_resolution());
+        self.font_res.get_or_insert(res);
+        let norm = vec2(1.0 / res[0].max(1) as f32, 1.0 / res[1].max(1) as f32);
+        let k = size / px; // galley points -> user units
+        let sz = galley.size() * k;
+        let (x0, y0) = (match align { Align::Left => x, Align::Center => x - sz.x / 2.0 }, y - sz.y / 2.0);
         let c = to_c32(color, self.alpha, self.blend);
-        self.flush();
-        self.shapes.push(Shape::Text(TextShape::new(pos2(left, p.y - sz.y / 2.0), galley, c).with_override_text_color(c)));
+        let m = self.m;
+        // At rest (no scale animation, no rotation) keep egui's pixel-exact glyph placement: crisp text.
+        let rest = (m[1].abs() + m[2].abs()) < 1e-6 && (m[0] - self.s).abs() < 1e-4 && (m[3] - self.s).abs() < 1e-4;
+        let ppp = self.ctx.pixels_per_point().max(0.1);
+        let origin = mat_apply(&m, x0, y0);
+        let origin = pos2((origin.x * ppp).round() / ppp, (origin.y * ppp).round() / ppp);
+        let start = self.prim_begin(TextureId::default());
+        for row in &galley.rows {
+            let mesh = &row.visuals.mesh;
+            if mesh.is_empty() {
+                continue;
+            }
+            let b = self.mesh.vertices.len() as u32;
+            for v in &mesh.vertices {
+                let (gx, gy) = (row.pos.x + v.pos.x, row.pos.y + v.pos.y);
+                let pos = if rest { origin + vec2(gx, gy) } else { mat_apply(&m, x0 + gx * k, y0 + gy * k) };
+                self.mesh.vertices.push(Vertex { pos, uv: pos2(v.uv.x * norm.x, v.uv.y * norm.y), color: c });
+            }
+            self.mesh.indices.extend(mesh.indices.iter().map(|i| b + i));
+        }
+        self.prim_end(start);
     }
     /// Width of `text` in stage units at `size` (JS measureText at the stage scale).
     pub fn measure_text(&self, text: &str, size: f32, weight: FontWeight) -> f32 {
@@ -818,7 +871,32 @@ impl Canvas {
     /// All recorded shapes, in order.
     pub fn finish(mut self) -> Vec<Shape> {
         self.flush();
+        // Text UVs were normalised with the font atlas size of the first fill_text; if a later layout this frame
+        // grew the atlas, rescale them (non-text vertices of the font texture use WHITE_UV = (0, 0): unchanged).
+        if let Some(old) = self.font_res {
+            let res = self.ctx.fonts(|f| f.font_image_resolution());
+            if res != old {
+                let f = vec2(old[0] as f32 / res[0].max(1) as f32, old[1] as f32 / res[1].max(1) as f32);
+                for shape in &mut self.shapes {
+                    if let Shape::Mesh(mesh) = shape {
+                        if mesh.texture_id == TextureId::default() {
+                            for v in &mut std::sync::Arc::make_mut(mesh).vertices {
+                                v.uv = pos2(v.uv.x * f.x, v.uv.y * f.y);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         self.shapes
+    }
+
+    /// Lay out (and so rasterise) `text` at its unanimated size, without drawing it: pre-warms the font atlas.
+    pub fn prewarm_text(&self, text: &str, size: f32, weight: FontWeight) {
+        let px = quant_size(size * self.s);
+        if px >= 1.0 && !text.is_empty() {
+            let _ = self.layout(text, px, weight);
+        }
     }
 
     // ---------------------------------------------------------------------------------------------------------
@@ -1282,7 +1360,8 @@ impl Canvas {
     }
 
     /// Stroke one polyline (screen space) of width `w` with round joins and caps and a 1-pixel feather.
-    fn stroke_poly(&mut self, pts: &[Pos2], closed: bool, w: f32, sp: &SPaint) {
+    /// `cap0` / `cap1`: round cap at the first / last point of an open polyline (else butt).
+    fn stroke_poly(&mut self, pts: &[Pos2], closed: bool, w: f32, sp: &SPaint, cap0: bool, cap1: bool) {
         let n = pts.len();
         if n < 2 {
             return;
@@ -1377,8 +1456,8 @@ impl Canvas {
             // round caps: half discs behind the first and after the last point
             let d_start = dir(0);
             let d_end = dir(n - 2);
-            self.cap(pts[0], -d_start, hi, ho, colour(pts[0]), arc_steps(std::f32::consts::PI));
-            self.cap(pts[n - 1], d_end, hi, ho, colour(pts[n - 1]), arc_steps(std::f32::consts::PI));
+            if cap0 { self.cap(pts[0], -d_start, hi, ho, colour(pts[0]), arc_steps(std::f32::consts::PI)); }
+            if cap1 { self.cap(pts[n - 1], d_end, hi, ho, colour(pts[n - 1]), arc_steps(std::f32::consts::PI)); }
         }
         self.prim_end(start);
     }
@@ -1416,6 +1495,61 @@ impl UvMap {
 
 /// Font sizes are quantised to half points so the glyph atlas does not fill up with near-identical sizes.
 fn quant_size(px: f32) -> f32 { (px * 2.0).round() / 2.0 }
+
+/// Chain open polylines (screen space) that meet end to end at a point shared by exactly two of them. Returns
+/// (points, closed, cap at start, cap at end); an end gets a cap only when no other polyline ends there.
+fn chain_open(subs: Vec<Vec<Pos2>>) -> Vec<(Vec<Pos2>, bool, bool, bool)> {
+    use std::collections::HashMap;
+    // Same JS coordinates give bit-identical screen points (same matrix), so exact keys are enough.
+    let key = |p: Pos2| (p.x.to_bits(), p.y.to_bits());
+    let mut ends: HashMap<(u32, u32), Vec<usize>> = HashMap::new(); // value: sub * 2 + (0 = first, 1 = last point)
+    for (i, s) in subs.iter().enumerate() {
+        ends.entry(key(s[0])).or_default().push(i * 2);
+        ends.entry(key(s[s.len() - 1])).or_default().push(i * 2 + 1);
+    }
+    let degree = |p: Pos2| ends.get(&key(p)).map_or(0, Vec::len);
+    // The other polyline end at the point of end `slot`, when exactly two ends meet there.
+    let partner = |slot: usize, p: Pos2| -> Option<usize> {
+        let list = ends.get(&key(p))?;
+        if list.len() != 2 { return None; }
+        list.iter().copied().find(|&o| o != slot)
+    };
+    let mut used = vec![false; subs.len()];
+    let mut out = Vec::new();
+    for i in 0..subs.len() {
+        if used[i] { continue; }
+        used[i] = true;
+        let mut chain: std::collections::VecDeque<Pos2> = subs[i].iter().copied().collect();
+        // forward from the last point, then backward from the first
+        for forward in [true, false] {
+            let mut slot = i * 2 + forward as usize;
+            loop {
+                let p = if forward { chain[chain.len() - 1] } else { chain[0] };
+                let Some(o) = partner(slot, p) else { break };
+                let j = o / 2;
+                if used[j] { break; }
+                used[j] = true;
+                let pts = &subs[j];
+                // enter j at end o, leave by its other end
+                let it: Vec<Pos2> = if o % 2 == 0 { pts[1..].to_vec() } else { pts[..pts.len() - 1].iter().rev().copied().collect() };
+                if forward { chain.extend(it); } else { for q in it { chain.push_front(q); } }
+                slot = j * 2 + (1 - o % 2);
+            }
+        }
+        let mut pts: Vec<Pos2> = chain.into_iter().collect();
+        let (first, last) = (pts[0], pts[pts.len() - 1]);
+        if pts.len() > 3 && key(first) == key(last) && degree(first) == 2 {
+            pts.pop();
+            out.push((pts, true, false, false));
+        } else if key(first) == key(last) {
+            // a polyline that comes back to its own start without closing: both ends are capped, like Canvas2D
+            out.push((pts, false, true, true));
+        } else {
+            out.push((pts, false, degree(first) == 1, degree(last) == 1));
+        }
+    }
+    out
+}
 
 fn dedup(p: &mut Vec<Pos2>) { p.dedup_by(|a, b| a.distance(*b) < 1e-4); }
 
@@ -1716,6 +1850,24 @@ mod tests {
     }
 
     #[test]
+    fn stroke_chains_shared_endpoints() {
+        let (a, b, c, d, e) = (pos2(0.0, 0.0), pos2(10.0, 0.0), pos2(10.0, 10.0), pos2(20.0, 0.0), pos2(10.0, -10.0));
+        // a-b and c-b (reversed) chain through b; b is then shared by 3 ends once b-d is added
+        let two = chain_open(vec![vec![a, b], vec![c, b]]);
+        assert_eq!(two.len(), 1);
+        assert_eq!(two[0].0, vec![a, b, c]);
+        assert!(!two[0].1 && two[0].2 && two[0].3);
+        let star = chain_open(vec![vec![a, b], vec![b, c], vec![b, d], vec![e, b]]);
+        assert_eq!(star.len(), 4);
+        // the junction end is butt, the free end capped
+        assert!(star.iter().all(|(p, closed, c0, c1)| !closed && *c0 == (p[0] != b) && *c1 == (p[p.len() - 1] != b)));
+        // a square made of 4 separate segments becomes one closed polyline
+        let sq = chain_open(vec![vec![a, b], vec![b, c], vec![c, pos2(0.0, 10.0)], vec![pos2(0.0, 10.0), a]]);
+        assert_eq!(sq.len(), 1);
+        assert!(sq[0].1 && sq[0].0.len() == 4);
+    }
+
+    #[test]
     fn star_triangulation_area() {
         let mut v = Vec::new();
         for i in 0..10 {
@@ -1947,7 +2099,18 @@ mod perf {
         cv.set_blend(Blend::Lighter);
         cv.fill_text("Bienvenue", 500.0, 300.0, 20.0, FontWeight::Semi, Align::Center, Rgba(1.0, 1.0, 1.0, 1.0));
         let shapes = cv.finish();
-        assert!(matches!(shapes.last(), Some(Shape::Text(_))));
+        let Some(Shape::Mesh(mesh)) = shapes.last() else { panic!("text should be a mesh") };
+        assert_eq!(mesh.texture_id, TextureId::default());
+        assert!(!mesh.vertices.is_empty() && mesh.vertices.iter().all(|v| v.color.a() == 0 && v.color.r() > 0));
+        // a scaled copy reuses the same glyphs (same UVs), only the positions grow
+        let mut cv = Canvas::new(&ctx, Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 620.0)));
+        cv.fill_text("Bienvenue", 500.0, 300.0, 20.0, FontWeight::Semi, Align::Center, Rgba(1.0, 1.0, 1.0, 1.0));
+        cv.transform(1.37, 0.0, 0.0, 1.37, 0.0, 0.0);
+        cv.fill_text("Bienvenue", 0.0, 0.0, 20.0, FontWeight::Semi, Align::Center, Rgba(1.0, 1.0, 1.0, 1.0));
+        let shapes = cv.finish();
+        let Some(Shape::Mesh(mesh)) = shapes.last() else { panic!("text should be a mesh") };
+        let half = mesh.vertices.len() / 2;
+        assert!((0..half).all(|i| mesh.vertices[i].uv == mesh.vertices[half + i].uv));
     }
 
     #[test]

@@ -65,6 +65,13 @@ impl Metrics {
 #[derive(Clone, Copy)]
 enum Fill { Solid(Rgba), Grad { x0: f32, x1: f32 } }
 
+/// Lay out every card text at its final size (fills the font atlas before the animation starts).
+pub(super) fn prewarm(cv: &Canvas) {
+    for (text, (size, weight)) in [(OVER, F_OVER), (L1, F_T1), (L2, F_T1), (SUB, F_SUB), (BTN, F_BTN), (BTN_NO, F_BTN2)] {
+        cv.prewarm_text(text, size, weight);
+    }
+}
+
 /// Returns [cx, cy, r] like the JS, but flying to `f.land` instead of (29, 20) (lines 586-592).
 pub fn logo_xy(f: &Frame) -> [f32; 3] {
     let t = f.t;
@@ -76,8 +83,8 @@ pub fn logo_xy(f: &Frame) -> [f32; 3] {
     let fly = cl01((t - T_FLY) / 0.65);
     if fly > 0.0 {
         let [lx, ly] = f.land;
-        // JS control point (330, 34) for a landing at (29, 20).
-        let (qx, qy) = (lerp(CX, lx, 0.62), ly + 14.0);
+        // JS control point (330, 34) for a landing at (29, 20): (500-330)/(500-29) = 170/471 of the way, 14 px lower.
+        let (qx, qy) = (lerp(CX, lx, 170.0 / 471.0), ly + 14.0);
         let fe = e_io(fly);
         let u = 1.0 - fe;
         cx = u * u * CX + 2.0 * u * fe * qx + fe * fe * lx;
