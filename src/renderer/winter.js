@@ -1,4 +1,4 @@
-// Winter style ("Style spécial hiver" in Paramètres): night sky with an aurora, snow with real physics, frost,
+// Winter theme (« Hiver » in Paramètres > Thème spécial): night sky with an aurora, snow with real physics, frost,
 // an ice JOUER button and gold flakes. Everything is drawn on one canvas over the window (it never takes clicks).
 //
 // Physics, in window pixels per frame (60 fps):
@@ -6,7 +6,8 @@
 //  - settled snow is granular: a slope steeper than the angle of repose slides, edges hold a little then spill;
 //  - snow that falls off something lands on what is below it, or on the ground at the bottom of the window;
 //  - on the title, snow rests on the real shape of the letters (read from the rendered text).
-// app.js controls it with window.winter.configure({ style, effects, amount }) and pause(true/false).
+// seasons.js (window.themes, driven by app.js) controls it with window.winter.configure({ style, effects, amount })
+// and pause(true/false).
 (() => {
   const canvas = document.getElementById('winter-snow');
   const ctx = canvas.getContext('2d');
