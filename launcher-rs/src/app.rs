@@ -41,12 +41,19 @@ pub struct LauncherApp {
     intro: Option<Intro>,
     rebirth_started: Option<f64>,
     rebirth_frames: Vec<egui::TextureHandle>,
+    snow: SnowField,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab { Home, News, Photos, Me }
 #[derive(Clone, Copy)]
 enum Intro { Rebirth, Tutorial(u8) }
+
+#[derive(Clone, Copy)]
+struct Flake { x: f32, y: f32, vx: f32, vy: f32, radius: f32, phase: f32, gold: bool }
+
+#[derive(Default)]
+struct SnowField { flakes: Vec<Flake>, pile: Vec<f32>, rng: u32, last: Option<f64>, size: egui::Vec2 }
 
 impl LauncherApp {
     pub fn new() -> Self {
@@ -65,7 +72,7 @@ impl LauncherApp {
         }
         let intro = if settings.get("rebirthPending").and_then(serde_json::Value::as_bool).unwrap_or(false) { Some(Intro::Rebirth) }
             else if !settings.get("tutorialDone").and_then(serde_json::Value::as_bool).unwrap_or(false) { Some(Intro::Tutorial(0)) } else { None };
-        Self { state: State::default(), events, sender, tab: Tab::Home, settings, photo: None, beta_key, discord, in_game: false, intro, rebirth_started: None, rebirth_frames: Vec::new() }
+        Self { state: State::default(), events, sender, tab: Tab::Home, settings, photo: None, beta_key, discord, in_game: false, intro, rebirth_started: None, rebirth_frames: Vec::new(), snow: SnowField::default() }
     }
 
     fn play(&mut self) {
@@ -237,10 +244,16 @@ impl eframe::App for LauncherApp {
                     if ui.checkbox(&mut discord, "Statut Discord").changed() { save_setting(&mut self.settings, "discordStatus", serde_json::json!(discord)); self.discord.set_enabled(discord); }
                     let mut snow = self.settings.get("winter").and_then(|v| v.get("effects")).and_then(|v| v.get("snow")).and_then(serde_json::Value::as_bool).unwrap_or(true);
                     if ui.checkbox(&mut snow, "Effet de neige").changed() {
-                        let mut winter = self.settings.get("winter").cloned().unwrap_or_else(|| crate::settings::defaults()["winter"].clone());
-                        if let Some(effects) = winter.get_mut("effects").and_then(serde_json::Value::as_object_mut) { effects.insert("snow".into(), serde_json::Value::Bool(snow)); }
-                        save_setting(&mut self.settings, "winter", winter);
+                        save_winter_setting(&mut self.settings, "snow", serde_json::Value::Bool(snow));
                     }
+                    let mut amount = self.settings.get("winter").and_then(|v| v.get("amount")).and_then(serde_json::Value::as_u64).unwrap_or(1).min(2) as u32;
+                    if ui.add(egui::Slider::new(&mut amount, 0..=2).text("Quantité de neige")).changed() { save_winter_setting(&mut self.settings, "amount", serde_json::json!(amount)); }
+                    for (key, label) in [("physics", "Rebondir contre le curseur"), ("pile", "Accumulation et glissement"), ("wind", "Vent du curseur"), ("aurora", "Aurore boréale"), ("frost", "Givre autour du curseur"), ("gold", "Flocons dorés") ] {
+                        let mut value = self.settings.get("winter").and_then(|v| v.get("effects")).and_then(|v| v.get(key)).and_then(serde_json::Value::as_bool).unwrap_or(true);
+                        if ui.checkbox(&mut value, label).changed() { save_winter_setting(&mut self.settings, key, serde_json::Value::Bool(value)); }
+                    }
+                    let gold_count = self.settings.get("winter").and_then(|v| v.get("gold")).and_then(serde_json::Value::as_u64).unwrap_or(0);
+                    ui.label(format!("Flocons dorés attrapés : {gold_count}"));
                     if ui.button("Revoir le tutoriel").clicked() { self.intro = Some(Intro::Tutorial(0)); }
                     ui.horizontal(|ui| {
                         ui.label("Clé bêta");
@@ -310,16 +323,7 @@ impl eframe::App for LauncherApp {
                 }
             });
         });
-        if self.settings.get("winter").and_then(|v| v.get("effects")).and_then(|v| v.get("snow")).and_then(serde_json::Value::as_bool).unwrap_or(true) {
-            let rect = ctx.content_rect();
-            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("snow")));
-            let time = ctx.input(|i| i.time) as f32;
-            for i in 0..72 { let seed = i as f32; let speed = 18.0 + (seed * 19.31).sin().abs() * 42.0;
-                let x = rect.left() + ((seed * 67.7 + (time * (0.25 + seed * 0.001)).sin() * 14.0).rem_euclid(rect.width().max(1.0)));
-                let y = rect.top() + ((seed * 43.9 + time * speed).rem_euclid(rect.height().max(1.0)));
-                painter.circle_filled(egui::pos2(x, y), 1.0 + (seed * 7.3).sin().abs() * 2.0, egui::Color32::from_white_alpha(125));
-            }
-        }
+        self.draw_winter(&ctx);
         if matches!(self.intro, Some(Intro::Rebirth)) {
             if self.rebirth_frames.is_empty() { self.load_rebirth_frames(&ctx); }
             let elapsed = *self.rebirth_started.get_or_insert_with(|| ctx.input(|i| i.time));
@@ -365,6 +369,110 @@ impl eframe::App for LauncherApp {
 }
 
 impl LauncherApp {
+    fn draw_winter(&mut self, ctx: &egui::Context) {
+        let winter = self.settings.get("winter").cloned();
+        if winter.as_ref().and_then(|v| v.get("style")).and_then(serde_json::Value::as_str) != Some("winter") { return; }
+        let effects = winter.as_ref().and_then(|v| v.get("effects"));
+        let enabled = |key: &str| effects.and_then(|v| v.get(key)).and_then(serde_json::Value::as_bool).unwrap_or(true);
+        let rect = ctx.content_rect();
+        let now = ctx.input(|i| i.time);
+        let dt = self.snow.last.replace(now).map_or(1.0 / 60.0, |last| (now - last).clamp(0.0, 0.05)) as f32;
+        let amount = winter.as_ref().and_then(|v| v.get("amount")).and_then(serde_json::Value::as_u64).unwrap_or(1).min(2) as usize;
+        let counts = [70, 200, 380];
+        let gold = enabled("gold");
+        let snow_on = enabled("snow");
+        let cell = 4.0;
+        let columns = (rect.width() / cell).ceil().max(1.0) as usize;
+        if self.snow.size != rect.size() {
+            self.snow.size = rect.size();
+            self.snow.pile.resize(columns, 0.0);
+            if self.snow.rng == 0 { self.snow.rng = 0x91e1_0da5; }
+        }
+        let target = if snow_on { counts[amount] } else { 0 };
+        while self.snow.flakes.len() < target {
+            let x = rect.left() + rand_unit(&mut self.snow.rng) * rect.width();
+            let y = rect.top() + rand_unit(&mut self.snow.rng) * rect.height();
+            let radius = 1.0 + rand_unit(&mut self.snow.rng) * 2.2;
+            let is_gold = gold && rand_unit(&mut self.snow.rng) < 0.012;
+            self.snow.flakes.push(Flake { x, y, vx: 0.0, vy: 0.5, radius: if is_gold { 3.0 } else { radius }, phase: rand_unit(&mut self.snow.rng) * std::f32::consts::TAU, gold: is_gold });
+        }
+        self.snow.flakes.truncate(target);
+        let pointer = ctx.input(|i| i.pointer.hover_pos());
+        let pointer_delta = ctx.input(|i| i.pointer.delta());
+        let mut caught_gold = 0u64;
+        let mut landed = Vec::new();
+        for flake in &mut self.snow.flakes {
+            if let Some(mouse) = pointer {
+                let dx = flake.x - mouse.x; let dy = flake.y - mouse.y; let distance = (dx * dx + dy * dy).sqrt();
+                if flake.gold && distance < 24.0 { caught_gold += 1; flake.y = rect.bottom() + 100.0; continue; }
+                if enabled("wind") && !flake.gold && distance < 85.0 {
+                    let k = (85.0 - distance) / 85.0;
+                    flake.vx += dx / distance.max(1.0) * k * 30.0 * dt + pointer_delta.x * 0.02 * k;
+                    flake.vy += dy / distance.max(1.0) * k * 18.0 * dt;
+                }
+                if enabled("physics") && !flake.gold && distance < 26.0 && distance > 0.01 {
+                    let nx = dx / distance; let ny = dy / distance;
+                    flake.x = mouse.x + nx * 26.0; flake.y = mouse.y + ny * 26.0;
+                    let vn = flake.vx * nx + flake.vy * ny;
+                    if vn < 0.0 { flake.vx -= 1.35 * vn * nx; flake.vy -= 1.35 * vn * ny; }
+                    flake.vx = (flake.vx + pointer_delta.x * 0.15) * 0.96;
+                    flake.vy += pointer_delta.y * 0.15;
+                }
+            }
+            flake.phase += dt * 1.2;
+            flake.vx *= 0.96_f32.powf(dt * 60.0);
+            flake.vy += (0.45 + flake.radius * 0.12 - flake.vy) * (1.0 - (-2.4 * dt).exp());
+            flake.x += flake.vx * dt * 60.0 + flake.phase.sin() * 0.35;
+            flake.y += flake.vy * dt * 60.0;
+            if flake.y > rect.bottom() - 1.0 && !flake.gold && enabled("pile") {
+                let index = ((flake.x - rect.left()) / cell).floor().max(0.0) as usize;
+                if let Some(pile) = self.snow.pile.get_mut(index) { *pile = (*pile + flake.radius * 0.7).min(18.0); }
+                landed.push(flake.x);
+            }
+            if flake.y > rect.bottom() + 10.0 || flake.x < rect.left() - 10.0 || flake.x > rect.right() + 10.0 { landed.push(flake.x); }
+        }
+        if !landed.is_empty() {
+            for flake in &mut self.snow.flakes {
+                if flake.y > rect.bottom() - 1.0 || flake.x < rect.left() - 10.0 || flake.x > rect.right() + 10.0 {
+                    flake.x = rect.left() + rand_unit(&mut self.snow.rng) * rect.width(); flake.y = rect.top() - 8.0; flake.vy = 0.5; flake.vx = 0.0;
+                    flake.gold = gold && rand_unit(&mut self.snow.rng) < 0.012;
+                }
+            }
+        }
+        if enabled("pile") {
+            for _ in 0..3 { for i in 0..self.snow.pile.len().saturating_sub(1) {
+                let d = self.snow.pile[i] - self.snow.pile[i + 1];
+                if d.abs() > 1.8 { let slide = ((d.abs() - 1.8) * 0.15).min(self.snow.pile[if d > 0.0 { i } else { i + 1 }]);
+                    if d > 0.0 { self.snow.pile[i] -= slide; self.snow.pile[i + 1] += slide; }
+                    else { self.snow.pile[i + 1] -= slide; self.snow.pile[i] += slide; }
+                }
+            } }
+        } else { self.snow.pile.fill(0.0); }
+        if caught_gold > 0 {
+            let total = self.settings.get("winter").and_then(|v| v.get("gold")).and_then(serde_json::Value::as_u64).unwrap_or(0) + caught_gold;
+            let mut updated = self.settings["winter"].clone(); if let Some(map) = updated.as_object_mut() { map.insert("gold".into(), serde_json::json!(total)); }
+            save_setting(&mut self.settings, "winter", updated);
+        }
+        ctx.request_repaint_after(Duration::from_millis(16));
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("winter")));
+        let time = now as f32;
+        if enabled("aurora") {
+            for band in 0..4 { let points = (0..=32).map(|i| { let x = rect.left() + rect.width() * i as f32 / 32.0; let y = rect.top() + 80.0 + band as f32 * 17.0 + (x * 0.008 + time * 0.25 + band as f32).sin() * 24.0; egui::pos2(x,y) }).collect();
+                painter.add(egui::Shape::line(points, egui::Stroke::new(14.0, egui::Color32::from_rgba_unmultiplied(45, 220, 160, 12)))); }
+        }
+        if enabled("pile") && self.snow.pile.iter().any(|height| *height > 0.1) {
+            let mut points = Vec::with_capacity(self.snow.pile.len() + 2); points.push(egui::pos2(rect.left(), rect.bottom()));
+            for (i, height) in self.snow.pile.iter().enumerate() { points.push(egui::pos2(rect.left() + i as f32 * cell, rect.bottom() - height)); }
+            points.push(egui::pos2(rect.right(), rect.bottom()));
+            painter.add(egui::Shape::convex_polygon(points, egui::Color32::from_rgb(220, 235, 248), egui::Stroke::NONE));
+        }
+        for flake in &self.snow.flakes {
+            if flake.gold { let color = egui::Color32::from_rgb(255, 179, 92); painter.circle_filled(egui::pos2(flake.x, flake.y), 4.0 + (time * 4.0).sin().abs(), color); }
+            else { painter.circle_filled(egui::pos2(flake.x, flake.y), flake.radius, egui::Color32::from_white_alpha(160)); }
+        }
+        if enabled("frost") { if let Some(mouse) = pointer { painter.circle_stroke(mouse, 26.0, egui::Stroke::new(1.5, egui::Color32::from_rgba_unmultiplied(190, 230, 255, 90))); } }
+    }
+
     fn load_rebirth_frames(&mut self, ctx: &egui::Context) {
         const STORYBOARD: &[u8] = include_bytes!("../design/anim-final-frames.png");
         let Ok(sheet) = image::load_from_memory(STORYBOARD) else { return; };
@@ -397,6 +505,24 @@ fn save_setting(settings: &mut serde_json::Value, key: &str, value: serde_json::
     if crate::settings::save(&changes).is_ok() {
         if let serde_json::Value::Object(map) = settings { map.insert(key.to_string(), value); }
     }
+}
+
+fn save_winter_setting(settings: &mut serde_json::Value, key: &str, value: serde_json::Value) {
+    let mut winter = settings.get("winter").cloned().unwrap_or_else(|| crate::settings::defaults()["winter"].clone());
+    if key == "amount" {
+        if let Some(map) = winter.as_object_mut() { map.insert(key.into(), value); }
+    } else if let Some(effects) = winter.get_mut("effects").and_then(serde_json::Value::as_object_mut) {
+        effects.insert(key.into(), value);
+    }
+    save_setting(settings, "winter", winter);
+}
+
+fn rand_unit(state: &mut u32) -> f32 {
+    if *state == 0 { *state = 0x91e1_0da5; }
+    *state ^= *state << 13;
+    *state ^= *state >> 17;
+    *state ^= *state << 5;
+    *state as f32 / u32::MAX as f32
 }
 
 fn open_folder(path: &std::path::Path) {
