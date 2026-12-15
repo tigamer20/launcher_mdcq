@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 mod account;
+mod app;
 mod api;
 mod auth;
 mod config;
@@ -37,5 +38,12 @@ fn main() {
     if let migrate::Startup::Exit(code) = migrate::handle_env_args() {
         std::process::exit(code);
     }
-    println!("ATM Launcher {} — {}", config::VERSION, paths::root().display());
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default().with_inner_size([1000.0, 620.0]).with_min_inner_size([860.0, 540.0]).with_decorations(false),
+        ..Default::default()
+    };
+    if let Err(error) = eframe::run_native("ATM Launcher", options, Box::new(|_cc| Ok(Box::new(app::LauncherApp::new())))) {
+        eprintln!("Impossible de démarrer le launcher : {error}");
+        std::process::exit(1);
+    }
 }
